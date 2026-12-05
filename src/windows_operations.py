@@ -90,9 +90,14 @@ _WRITE = 0x40000000
 _DELETE = 0x00010000
 # READ_ATTRIBUTES alone does not participate in Windows share-access checks.
 # Include FILE_LIST_DIRECTORY so omitting SHARE_DELETE really pins directories.
-_DIRECTORY_READ = 0x80 | 0x1
+# FILE_TRAVERSE lets the kernel resolve a relative rename through this handle.
+_DIRECTORY_READ = 0x80 | 0x1 | 0x20
 _SHARE_READ = 1
 _SHARE_WRITE = 2
+# A rename re-opens the target directory internally with FILE_WRITE_DATA, so
+# the root handle must grant write sharing. Delete sharing stays forbidden:
+# that omission is what pins the directory against rename/delete by others.
+_DIRECTORY_SHARE = _SHARE_READ | _SHARE_WRITE
 _OPEN_EXISTING = 3
 _OPEN_ALWAYS = 4
 _CREATE_NEW = 1
@@ -263,10 +268,10 @@ class WindowsOperationStore(OperationStore):
         handles = []
         try:
             path = Path(self.root.anchor)
-            handles.append(_open(path, access=_DIRECTORY_READ, directory=True))
+            handles.append(_open(path, access=_DIRECTORY_READ, share=_DIRECTORY_SHARE, directory=True))
             for part in self.root.parts[1:]:
                 path = path / part
-                handles.append(_open(path, access=_DIRECTORY_READ, directory=True))
+                handles.append(_open(path, access=_DIRECTORY_READ, share=_DIRECTORY_SHARE, directory=True))
             root = handles.pop()
             root.ancestors = handles
             return root
@@ -309,13 +314,13 @@ class WindowsOperationStore(OperationStore):
             for part in parts[:-1]:
                 child_path = parent.path / part
                 try:
-                    child = _open(child_path, access=_DIRECTORY_READ, directory=True)
+                    child = _open(child_path, access=_DIRECTORY_READ, share=_DIRECTORY_SHARE, directory=True)
                 except FileNotFoundError:
                     if create is None:
                         raise
                     create()  # Flush directory_intent before every mkdir.
                     os.mkdir(_native(child_path))
-                    child = _open(child_path, access=_DIRECTORY_READ, directory=True)
+                    child = _open(child_path, access=_DIRECTORY_READ, share=_DIRECTORY_SHARE, directory=True)
                 parent = stack.enter_context(child)
             yield parent, parts[-1]
 
