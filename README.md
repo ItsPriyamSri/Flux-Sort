@@ -1,8 +1,34 @@
 # FluxSort
 
-A local-first Flutter desktop file organizer backed by Python. Choose a folder, inspect an explainable organization plan, approve changes, and review or undo a batch. The desktop workflow needs no account, API key, cloud service, or network access.
+**Organize messy folders without giving up control of your files.**
 
-Flutter is the primary desktop application. The existing `fluxsort` interactive CLI and `fluxsort-serve` React web interface remain available for compatibility; the web UI is a separate legacy interface, not the desktop product.
+FluxSort is a local-first desktop file organizer built with Flutter and Python. Choose a folder, see exactly what will move and why, review uncertain files, then approve the changes. No account, cloud service, or AI API is needed. File processing stays on your computer; the desktop interface talks to its Python engine over authenticated loopback HTTP.
+
+- **Preview before applying:** exact destinations, classification evidence, and conflict explanations.
+- **Keep uncertain files untouched:** review them individually or apply only the ready subset.
+- **Make it yours:** Simple and Detailed presets, ordered custom rules, and custom destination folders.
+- **Recover carefully:** durable batch history and fingerprint-checked undo without overwriting occupied paths.
+- **Stay focused:** native folder selection, drag-and-drop, light/dark themes, and no watchers, schedules, or cloud sync.
+
+## Platforms and availability
+
+FluxSort targets **Windows, macOS, and Linux**. Native runners, host-specific packaging, and a three-platform CI workflow are included. Full native release validation is still pending; this is not yet a signed, production-validated release.
+
+| Platform | Packaged form | Current caveat |
+| --- | --- | --- |
+| Windows | Portable ZIP with `fluxsort.exe` and bundled engine | Native validation and distribution signing pending |
+| macOS | App bundle in a TAR.GZ archive | Native validation and Developer ID signing/notarization pending |
+| Linux | Portable TAR.GZ with `fluxsort` and bundled engine | Requires compatible system libraries; local GUI build blocked by missing GTK3 development headers |
+
+The browser build is a **developer preview only**, not a hosted file-organizing service. The existing `fluxsort` Python CLI remains supported; `fluxsort-serve` is the separate legacy React interface.
+
+## How do I use it?
+
+**Today:** clone this repository and follow [Develop and run](#develop-and-run). Python, Flutter, and your platform's desktop build tools are required for this source workflow.
+
+**For everyday users:** the intended delivery is a downloadable desktop bundle from [GitHub Releases](https://github.com/ItsPriyamSri/Flux-Sort/releases). No releases are published yet. Packaging already bundles Python, so those downloads will not require users to install Python or Flutter. Extract the whole bundle and launch the app; do not separate the executable from its accompanying files.
+
+The current CI uploads development archives to workflow runs, not GitHub Releases. Automatic version-tag publishing, installers, signing, and notarization are not yet configured. No backend hosting is needed to run the desktop app.
 
 ## Desktop workflow
 
@@ -21,9 +47,11 @@ Flutter is the primary desktop application. The existing `fluxsort` interactive 
 - Native Flutter toolchain for your host: Linux GTK3 development headers, clang, CMake, Ninja and pkg-config; Windows Visual Studio with Desktop development with C++; or macOS Xcode and its command-line tools (CocoaPods if requested by Flutter).
 - Run `flutter doctor -v` to check your host. The build helper does not install system packages or run `sudo`.
 
-From a checkout, create the Python environment:
+Clone the repository and create the Python environment:
 
 ```bash
+git clone https://github.com/ItsPriyamSri/Flux-Sort.git
+cd Flux-Sort
 python -m venv .venv
 # Linux / macOS
 source .venv/bin/activate
