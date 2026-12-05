@@ -205,17 +205,26 @@ def _fingerprint(handle, expected=None):
     return dict(snapshot=before, sha256=digest.hexdigest())
 
 
-def _rename(handle, parent, name):
-    """Rename the owned source handle; the kernel arbitrates no-clobber."""
+def _rename_impl(handle, parent, name, replace):
     encoded = name.encode("utf-16-le")
     size = max(ctypes.sizeof(_RenameInfo), _RenameInfo.name.offset + len(encoded))
     buffer = ctypes.create_string_buffer(size)
     info = _RenameInfo.from_buffer(buffer)
-    info.replace = False
+    info.replace = replace
     info.root = parent.value
     info.length = len(encoded)  # bytes, not Python code points (non-BMP names).
     ctypes.memmove(ctypes.addressof(buffer) + _RenameInfo.name.offset, encoded, len(encoded))
     _check(_set_info(handle.value, 3, buffer, size))  # FileRenameInfo
+
+
+def _rename(handle, parent, name):
+    """Rename the owned source handle; the kernel arbitrates no-clobber."""
+    _rename_impl(handle, parent, name, replace=False)
+
+
+def _publish(handle, parent, name):
+    """Atomically replace a journal entry under the delete-pinned root."""
+    _rename_impl(handle, parent, name, replace=True)
 
 
 class WindowsOperationStore(OperationStore):
@@ -352,7 +361,7 @@ class WindowsOperationStore(OperationStore):
             # replaces the directory entry itself, not any symlink target.
             self._read_json(root_fd, self.JOURNAL)
             payload = json.dumps(data, allow_nan=False).encode("utf-8")
-            with _open(temporary, access=_READ | _WRITE,
+            with _open(temporary, access=_READ | _WRITE | _DELETE,
                        disposition=_CREATE_NEW, metadata=True) as handle:
                 created = True
                 # Use a writable CRT descriptor for the exclusively created file.
@@ -364,7 +373,9 @@ class WindowsOperationStore(OperationStore):
                         raise OSError("Short journal write")
                     offset += written
                 os.fsync(handle.fd)
-            os.replace(_native(temporary), _native(root_fd.path / self.JOURNAL))
+                # MoveFileExW (os.replace) would hit a sharing violation on the
+                # delete-pinned root handle; publish via the native rename instead.
+                _publish(handle, root_fd, self.JOURNAL)
         except (OSError, ValueError, TypeError) as exc:
             raise JournalError(f"Journal write failed: {exc}") from exc
         finally:
