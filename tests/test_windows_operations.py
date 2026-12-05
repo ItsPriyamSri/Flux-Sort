@@ -314,7 +314,7 @@ def test_legacy_metadata_preserved_and_undo_refused(tmp_path):
     assert destination.exists()
 
 
-@pytest.mark.parametrize("failure", ["fsync", "replace"])
+@pytest.mark.parametrize("failure", ["fsync", "publish"])
 def test_journal_publication_failure_prevents_mutation(tmp_path, monkeypatch, failure):
     move = make_move(tmp_path)
     FileSorter(tmp_path).execute_moves([], "previous")
@@ -324,7 +324,10 @@ def test_journal_publication_failure_prevents_mutation(tmp_path, monkeypatch, fa
     def fail(*args, **kwargs):
         raise OSError("injected persistence failure")
 
-    monkeypatch.setattr(os, failure, fail)
+    if failure == "fsync":
+        monkeypatch.setattr(os, "fsync", fail)
+    else:
+        monkeypatch.setattr(win, "_publish", fail)
     with pytest.raises(JournalError):
         FileSorter(tmp_path).execute_moves([move])
     assert journal.read_bytes() == previous

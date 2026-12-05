@@ -8,7 +8,7 @@ def test_cli_scan_and_exit_preserves_files(tmp_path):
     file = tmp_path / 'notes.txt'
     file.write_text('leave this file in place')
     result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'flux_sort.py')],
-                            input=f'{tmp_path}\n5\n', capture_output=True, text=True,
+                            input=f'{tmp_path}\n5\n', capture_output=True, text=True, encoding='utf-8',
                             env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, timeout=15)
     assert result.returncode == 0
     assert 'Total files found: 1' in result.stdout
