@@ -18,6 +18,10 @@ from src.operation_store import JournalError, OperationStore, snapshot
 requires_posix_links = pytest.mark.skipif(
     os.name == "nt", reason="Requires POSIX hard-link/unlink stages")
 
+requires_posix_replace = pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows publishes the journal via SetFileInformationByHandle, not os.replace")
+
 
 def symlink_or_skip(link, target, target_is_directory=False):
     try:
@@ -326,6 +330,7 @@ def test_initial_journal_failure_prevents_mutation(tmp_path, monkeypatch):
     assert not Path(move["destination"]).parent.exists()
 
 
+@requires_posix_replace
 def test_atomic_replace_failure_preserves_previous_journal(tmp_path, monkeypatch):
     first = make_move(tmp_path)
     FileSorter(tmp_path).execute_moves([first], "first")
