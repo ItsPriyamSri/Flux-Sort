@@ -211,12 +211,17 @@ def _fingerprint(handle, expected=None):
 
 
 def _rename_impl(handle, parent, name, replace):
-    encoded = name.encode("utf-16-le")
-    size = max(ctypes.sizeof(_RenameInfo), _RenameInfo.name.offset + len(encoded))
+    # Rename by full destination path with a NULL root. A relative open through
+    # RootDirectory is rejected here (ERROR_INVALID_PARAMETER); the kernel opens
+    # the destination directory itself with FILE_ADD_FILE, which the pinned root
+    # grants via FILE_SHARE_WRITE (delete sharing stays forbidden).
+    encoded = _native(parent.path / name).encode("utf-16-le")
+    # Room for a trailing NUL; FileNameLength excludes it.
+    size = max(ctypes.sizeof(_RenameInfo), _RenameInfo.name.offset + len(encoded) + 2)
     buffer = ctypes.create_string_buffer(size)
     info = _RenameInfo.from_buffer(buffer)
     info.replace = replace
-    info.root = parent.value
+    info.root = 0
     info.length = len(encoded)  # bytes, not Python code points (non-BMP names).
     ctypes.memmove(ctypes.addressof(buffer) + _RenameInfo.name.offset, encoded, len(encoded))
     _check(_set_info(handle.value, 3, buffer, size))  # FileRenameInfo
