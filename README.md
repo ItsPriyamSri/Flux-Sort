@@ -10,6 +10,22 @@ FluxSort is a local-first desktop file organizer built with Flutter and Python. 
 - **Recover carefully:** durable batch history and fingerprint-checked undo without overwriting occupied paths.
 - **Stay focused:** native folder selection, drag-and-drop, light/dark themes, and no watchers, schedules, or cloud sync.
 
+## Screenshots
+
+Actual Flutter interface captured in the browser developer preview using disposable demo files. Native window chrome and folder selection differ by platform; these screenshots do not imply native release validation.
+
+### Preview before anything moves
+
+Review exact destinations and the number of files ready to move. Files needing review remain untouched when you apply the ready subset.
+
+![FluxSort dark-theme preview showing proposed destinations, three files ready to move, and two files needing review](docs/screenshots/preview.png)
+
+### Understand uncertain files
+
+Expand a file to inspect its classification evidence. Here, a `.jpg` extension conflicts with a PDF signature, so the file requires review rather than moving automatically.
+
+![FluxSort expanded review showing a JPG extension conflicting with a PDF signature, its confidence, and classification evidence](docs/screenshots/review.png)
+
 ## Platforms and availability
 
 FluxSort targets **Windows, macOS, and Linux**. Native runners, host-specific packaging, and a three-platform CI workflow are included. Full native release validation is still pending; this is not yet a signed, production-validated release.
