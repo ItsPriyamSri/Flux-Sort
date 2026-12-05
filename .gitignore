@@ -1,6 +1,18 @@
-# ── Markdown docs (only README.md is committed) ───────────────────────────────
+# ── Markdown docs (README and approved desktop design) ───────────────────────
 *.md
 !README.md
+!docs/design/flutter-desktop-organizer.md
+
+# ── Flutter desktop ──────────────────────────────────────────────────────────
+desktop/.dart_tool/
+desktop/.flutter-plugins
+desktop/.flutter-plugins-dependencies
+desktop/.pub-cache/
+desktop/.pub/
+desktop/coverage/
+desktop/**/*.iml
+# Application dependency resolution is part of the reproducible source build.
+!desktop/pubspec.lock
 
 # ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
@@ -55,6 +67,9 @@ pnpm-debug.log*
 # ── FluxSort runtime files ────────────────────────────────────────────────────
 # Operation history — lives in the sorted directory, never in the repo
 .fluxsort_history.json
+.fluxsort_operations.json
+.fluxsort.lock
+.fluxsort-journal-*.tmp
 
 # AI result cache — local machine only
 # (stored at ~/.config/fluxsort/ai_cache.json, but guard just in case)

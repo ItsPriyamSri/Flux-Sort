@@ -1,6 +1,7 @@
 """File scanner module for discovering and analyzing files in directories."""
 
 import os
+import stat
 from pathlib import Path
 from typing import List, Dict, Generator, Optional, Callable
 from dataclasses import dataclass
@@ -32,6 +33,10 @@ class ScanResult:
         return {category: len(files) for category, files in self.files_by_category.items()}
 
 
+class ScanCancelled(Exception):
+    pass
+
+
 class FileScanner:
     """Scans directories and categorizes files for organization."""
     
@@ -46,6 +51,8 @@ class FileScanner:
         self.include_hidden = False
         self.max_depth = None
         self.progress_callback: Optional[Callable[[int, int], None]] = None
+        self.cancel_event = None
+        self.traversal_errors: List[str] = []
     
     def set_progress_callback(self, callback: Callable[[int, int], None]) -> None:
         """
@@ -61,7 +68,8 @@ class FileScanner:
         directory: Path,
         include_hidden: bool = False,
         max_depth: Optional[int] = None,
-        file_patterns: Optional[List[str]] = None
+        file_patterns: Optional[List[str]] = None,
+        cancel_event=None,
     ) -> ScanResult:
         """
         Scan a directory and categorize all files.
@@ -85,6 +93,8 @@ class FileScanner:
         
         self.include_hidden = include_hidden
         self.max_depth = max_depth
+        self.cancel_event = cancel_event
+        self.traversal_errors = []
         
         files_by_category: Dict[FileCategory, List[FileInfo]] = {
             category: [] for category in FileCategory
@@ -116,7 +126,9 @@ class FileScanner:
                         files_by_category[file_info.category].append(file_info)
                         total_files += 1
                         total_size += file_info.size
-                    
+                    else:
+                        errors.append(f'File unavailable or metadata could not be read: {file_path}')
+
                     processed_count += 1
                     
                     # Update progress if callback is set
@@ -147,7 +159,7 @@ class FileScanner:
             files_by_category=files_by_category,
             scan_duration=scan_duration,
             hidden_files_count=hidden_files_count,
-            errors=errors
+            errors=list(dict.fromkeys(errors + self.traversal_errors))
         )
     
     def _count_files(self, directory: Path) -> int:
@@ -156,8 +168,7 @@ class FileScanner:
         try:
             for _ in self._walk_directory(directory, 0):
                 count += 1
-        except:
-            # If we can't count, return 0 to disable progress tracking
+        except OSError:
             return 0
         return count
     
@@ -174,9 +185,20 @@ class FileScanner:
         """
         try:
             for item in directory.iterdir():
-                if item.is_file():
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    raise ScanCancelled('Scan cancelled; no files were changed.')
+                if item.name.casefold().startswith('.fluxsort'):
+                    continue
+                info = item.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    self.traversal_errors.append(f'Skipped link: {item}')
+                    continue
+                if stat.S_ISREG(info.st_mode):
                     yield item
-                elif item.is_dir():
+                elif stat.S_ISDIR(info.st_mode):
+                    if item.name in {'.git', '.venv', 'venv', 'node_modules', '__pycache__'} or item.suffix.lower() == '.app':
+                        self.traversal_errors.append(f'Protected application/project folder: {item}')
+                        continue
                     # Only recurse into subdirectories if max_depth allows it
                     if self.max_depth is None or current_depth < self.max_depth:
                         # Skip hidden directories unless explicitly included
@@ -186,12 +208,8 @@ class FileScanner:
                         # Recursively scan subdirectories
                         yield from self._walk_directory(item, current_depth + 1)
         
-        except PermissionError:
-            # Skip directories we can't access
-            pass
-        except OSError:
-            # Skip directories with OS errors
-            pass
+        except OSError as exc:
+            self.traversal_errors.append(f'Cannot read {directory}: {exc}')
     
     def _matches_patterns(self, file_path: Path, patterns: List[str]) -> bool:
         """

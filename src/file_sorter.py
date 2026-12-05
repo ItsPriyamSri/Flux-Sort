@@ -1,52 +1,53 @@
-"""File sorting and organization module with safety features."""
+"""CLI-compatible sorting facade over the shared durable safety engine."""
 
-import os
-import shutil
-from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass
 from datetime import datetime
-import json
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Union
+import os
 import uuid
 
-from .file_detector import FileInfo, FileCategory
+from .file_detector import FileCategory
 from .file_scanner import ScanResult
+from .operation_store import OperationStore, category_value
+
+
+Category = Union[FileCategory, str]
+
+
+def _category(value):
+    value = category_value(value)
+    try:
+        return FileCategory(value)
+    except ValueError:
+        return value
 
 
 @dataclass
 class SortOperation:
-    """Represents a single file sorting operation."""
     source_path: Path
     destination_path: Path
-    category: FileCategory
+    category: Category
     operation_id: str
     timestamp: datetime
-    
+
+    def __post_init__(self):
+        self.category = _category(self.category)
+
     def to_dict(self) -> dict:
-        """Convert to dictionary for serialization."""
-        return {
-            'source_path': str(self.source_path),
-            'destination_path': str(self.destination_path),
-            'category': self.category.value,
-            'operation_id': self.operation_id,
-            'timestamp': self.timestamp.isoformat()
-        }
-    
+        return dict(source_path=str(self.source_path), destination_path=str(self.destination_path),
+                    category=category_value(self.category), operation_id=self.operation_id,
+                    timestamp=self.timestamp.isoformat())
+
     @classmethod
     def from_dict(cls, data: dict) -> 'SortOperation':
-        """Create from dictionary."""
-        return cls(
-            source_path=Path(data['source_path']),
-            destination_path=Path(data['destination_path']),
-            category=FileCategory(data['category']),
-            operation_id=data['operation_id'],
-            timestamp=datetime.fromisoformat(data['timestamp'])
-        )
+        return cls(Path(data['source_path']), Path(data['destination_path']),
+                   _category(data['category']), data['operation_id'],
+                   datetime.fromisoformat(data['timestamp']))
 
 
 @dataclass
 class SortResult:
-    """Results from a sorting operation."""
     operations: List[SortOperation]
     successful_moves: int
     failed_moves: int
@@ -54,350 +55,188 @@ class SortResult:
     duration: float
     errors: List[str]
     dry_run: bool
-    
+
     @property
     def total_size_moved_mb(self) -> float:
-        """Total size moved in megabytes."""
         return round(self.total_size_moved / (1024 * 1024), 2)
 
 
 class FileSorter:
-    """Handles file sorting operations with safety features and undo capability."""
-    
     def __init__(self, base_directory: Path):
+        if os.name == "nt":
+            from .windows_operations import WindowsOperationStore
+            self._store = WindowsOperationStore(base_directory)
+        else:
+            self._store = OperationStore(base_directory)
+        self.base_directory = self._store.root
+        self.history_file = self.base_directory / OperationStore.LEGACY
+        self.conflicts_strategy = "rename"
+
+    def execute_moves(self, moves: list[dict], operation_id: str | None = None,
+                      idempotency_key: str | None = None, progress_callback=None,
+                      cancel_event=None) -> dict:
+        """Apply exact destinations without overwrite, under a per-root OS lock.
+
+        Each move requires id/source/destination/category and a snapshot with
+        size, mtime_ns, device, inode. Relative paths are relative to the root.
+        progress_callback(current, total) runs after each item while locked
+        (callbacks must not reenter this root's store). cancel_event.is_set()
+        is checked between items. Journal failures raise
+        JournalError and stop immediately; file failures are returned per item.
+        Retrying an operation ID/key returns its persisted batch, never reapplies.
         """
-        Initialize the file sorter.
-        
-        Args:
-            base_directory: Base directory where sorted files will be organized
+        return self._store.execute(moves, operation_id, idempotency_key,
+                                   progress_callback, cancel_event)
+
+    def list_batches(self) -> list[dict]:
+        """Newest first, including conservative recovery and legacy records."""
+        return self._store.list_batches()
+
+    def preview_undo(self, operation_id: str) -> dict:
+        return self._store.preview_undo(operation_id)
+
+    def undo_batch(self, operation_id: str, idempotency_key: str | None = None) -> dict:
+        """Undo verified files only; counts are cumulative, already-undone items skipped.
+
+        A new key (or no key) may retry unresolved conflicts after user repair.
+        Reusing an undo key returns the persisted result without retrying items.
+        No directories are removed, including ones originally created by sorting.
         """
-        self.base_directory = Path(base_directory)
-        self.history_file = self.base_directory / ".fluxsort_history.json"
-        self.conflicts_strategy = "rename"  # rename, skip, overwrite
-        
-    def sort_files(
-        self,
-        scan_result: ScanResult,
-        dry_run: bool = True,
-        create_category_folders: bool = True,
-        custom_folder_names: Optional[Dict[FileCategory, str]] = None
-    ) -> SortResult:
-        """
-        Sort files based on scan results.
-        
-        Args:
-            scan_result: Results from file scanning
-            dry_run: If True, only simulate the operation
-            create_category_folders: Whether to create category folders
-            custom_folder_names: Custom names for category folders
-            
-        Returns:
-            SortResult with operation details
-        """
-        start_time = datetime.now()
-        operations: List[SortOperation] = []
-        errors: List[str] = []
-        successful_moves = 0
-        failed_moves = 0
-        total_size_moved = 0
-        
-        # Generate unique operation ID
-        operation_id = str(uuid.uuid4())
-        
-        # Create folder mapping
-        folder_names = self._get_folder_names(custom_folder_names)
-        
-        # Create category folders if needed and not dry run
-        if create_category_folders and not dry_run:
-            self._create_category_folders(scan_result.files_by_category.keys(), folder_names)
-        
-        # Process each category
-        for category, files in scan_result.files_by_category.items():
-            category_folder = self.base_directory / folder_names[category]
-            
-            for file_info in files:
-                try:
-                    destination_path = self._get_destination_path(
-                        file_info, category_folder, dry_run
-                    )
-                    
-                    operation = SortOperation(
-                        source_path=file_info.path,
-                        destination_path=destination_path,
-                        category=category,
-                        operation_id=operation_id,
-                        timestamp=datetime.now()
-                    )
-                    
-                    if not dry_run:
-                        success = self._move_file(file_info.path, destination_path)
-                        if success:
-                            successful_moves += 1
-                            total_size_moved += file_info.size
-                        else:
-                            failed_moves += 1
-                            errors.append(f"Failed to move {file_info.path}")
-                    else:
-                        successful_moves += 1
-                        total_size_moved += file_info.size
-                    
-                    operations.append(operation)
-                    
-                except Exception as e:
-                    failed_moves += 1
-                    errors.append(f"Error processing {file_info.path}: {str(e)}")
-        
-        # Save operation history if not dry run
-        if not dry_run and operations:
-            self._save_operation_history(operations)
-        
-        duration = (datetime.now() - start_time).total_seconds()
-        
-        return SortResult(
-            operations=operations,
-            successful_moves=successful_moves,
-            failed_moves=failed_moves,
-            total_size_moved=total_size_moved,
-            duration=duration,
-            errors=errors,
-            dry_run=dry_run
-        )
-    
-    def _get_folder_names(self, custom_names: Optional[Dict[FileCategory, str]] = None) -> Dict[FileCategory, str]:
-        """Get folder names for each category."""
-        default_names = {
-            FileCategory.IMAGES: "Images",
-            FileCategory.VIDEOS: "Videos",
-            FileCategory.DOCUMENTS: "Documents",
-            FileCategory.AUDIO: "Audio",
-            FileCategory.ARCHIVES: "Archives",
-            FileCategory.CODE: "Code",
-            FileCategory.SYSTEM: "System Files",
-            FileCategory.MOBILE: "Mobile Apps",
-            FileCategory.WEB: "Web Files",
-            FileCategory.DATA: "Data Files",
-            FileCategory.FONTS: "Fonts",
-            FileCategory.MODELS_3D: "3D Models",
-            FileCategory.EBOOKS: "Ebooks",
-            FileCategory.MISCELLANEOUS: "Miscellaneous"
-        }
-        
+        return self._store.undo(operation_id, idempotency_key)
+
+    def _get_folder_names(self, custom_names=None):
+        names = {category: category.value for category in FileCategory}
+        names.update({FileCategory.SYSTEM: "System Files", FileCategory.MOBILE: "Mobile Apps",
+                      FileCategory.WEB: "Web Files", FileCategory.DATA: "Data Files"})
         if custom_names:
-            default_names.update(custom_names)
-        
-        return default_names
-    
-    def _create_category_folders(self, categories: Set[FileCategory], folder_names: Dict[FileCategory, str]) -> None:
-        """Create folders for each category."""
-        for category in categories:
-            folder_path = self.base_directory / folder_names[category]
-            folder_path.mkdir(exist_ok=True, parents=True)
-    
-    def _get_destination_path(self, file_info: FileInfo, category_folder: Path, dry_run: bool) -> Path:
+            names.update({_category(key): value for key, value in custom_names.items()})
+        return names
+
+    def _plan(self, scan_result, custom_names=None):
+        names = self._get_folder_names(custom_names)
+        moves, errors, reserved = [], [], set()
+        with self._store.opened_root() as root_fd:
+            for raw_category, files in scan_result.files_by_category.items():
+                category = _category(raw_category)
+                for info in files:
+                    try:
+                        if self.conflicts_strategy == "overwrite":
+                            raise ValueError("Overwrite is unsupported without a recoverable backup")
+                        # Scanner paths retain the caller's cwd-relative prefix;
+                        # execute_moves, in contrast, accepts root-relative paths.
+                        source = self._store.path(Path(info.path).absolute())
+                        source_snapshot = self._store.inspect(root_fd, source)
+                        if source_snapshot is None:
+                            raise ValueError("Source does not exist")
+                        if info.snapshot is not None and source_snapshot != info.snapshot:
+                            raise ValueError("Source changed since scan; scan again")
+                        folder = self.base_directory / names.get(category, category_value(category))
+                        destination = self._store.path(folder / info.name)
+                        # Reject unchanged moves rather than inventing a new name.
+                        if source == destination:
+                            raise ValueError("Source and destination are unchanged")
+                        original = destination
+                        count = 0
+                        while True:
+                            # lstat semantics reject symlink/special destinations.
+                            occupied = self._store.inspect(root_fd, destination) is not None
+                            if not occupied and destination not in reserved:
+                                break
+                            if self.conflicts_strategy == "skip":
+                                destination = None
+                                break
+                            count += 1
+                            destination = original.with_name(f"{original.stem} ({count}){original.suffix}")
+                        if destination is None:
+                            continue
+                        reserved.add(destination)
+                        moves.append(dict(id=str(uuid.uuid4()), source=str(source),
+                            destination=str(destination), category=category_value(category),
+                            snapshot=source_snapshot))
+                    except (OSError, ValueError, TypeError) as exc:
+                        errors.append(f"Error processing {info.path}: {exc}")
+        return moves, errors
+
+    def sort_files(self, scan_result: ScanResult, dry_run: bool = True,
+                   create_category_folders: bool = True,
+                   custom_folder_names: Optional[Dict[Category, str]] = None) -> SortResult:
+        """Use the same conflict-aware plan for previews and execution.
+
+        create_category_folders remains accepted for CLI compatibility. As with
+        the original lazy move path, needed parents are created regardless of
+        this flag; empty category directories are no longer eagerly created.
+        Skipped files are neither successes nor failures.
         """
-        Get the destination path for a file, handling conflicts.
-        
-        Args:
-            file_info: Information about the file
-            category_folder: Destination category folder
-            dry_run: Whether this is a dry run
-            
-        Returns:
-            Final destination path
-        """
-        base_destination = category_folder / file_info.name
-        
-        # If file doesn't exist at destination or it's a dry run, return as-is
-        if dry_run or not base_destination.exists():
-            return base_destination
-        
-        # Handle conflicts based on strategy
-        if self.conflicts_strategy == "skip":
-            return base_destination  # Caller will handle the skip
-        elif self.conflicts_strategy == "overwrite":
-            return base_destination
-        elif self.conflicts_strategy == "rename":
-            return self._get_unique_filename(base_destination)
-        
-        return base_destination
-    
-    def _get_unique_filename(self, file_path: Path) -> Path:
-        """
-        Generate a unique filename by adding a counter suffix.
-        
-        Args:
-            file_path: Original file path
-            
-        Returns:
-            Unique file path
-        """
-        counter = 1
-        stem = file_path.stem
-        suffix = file_path.suffix
-        parent = file_path.parent
-        
-        while True:
-            new_name = f"{stem} ({counter}){suffix}"
-            new_path = parent / new_name
-            if not new_path.exists():
-                return new_path
-            counter += 1
-    
-    def _move_file(self, source: Path, destination: Path) -> bool:
-        """
-        Move a file from source to destination.
-        
-        Args:
-            source: Source file path
-            destination: Destination file path
-            
-        Returns:
-            True if successful, False otherwise
-        """
-        try:
-            # Ensure destination directory exists
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            
-            # Handle conflict strategies
-            if destination.exists():
-                if self.conflicts_strategy == "skip":
-                    return False
-                elif self.conflicts_strategy == "overwrite":
-                    destination.unlink()
-                # For rename, _get_destination_path should have handled it
-            
-            # Perform the move
-            shutil.move(str(source), str(destination))
-            return True
-            
-        except (OSError, PermissionError, shutil.Error):
-            return False
-    
-    def _save_operation_history(self, operations: List[SortOperation]) -> None:
-        """Save operation history for undo functionality."""
-        history_data = []
-        
-        # Load existing history
-        if self.history_file.exists():
-            try:
-                with open(self.history_file, 'r', encoding='utf-8') as f:
-                    history_data = json.load(f)
-            except (json.JSONDecodeError, OSError):
-                history_data = []
-        
-        # Add new operations
-        for operation in operations:
-            history_data.append(operation.to_dict())
-        
-        # Keep only last 1000 operations
-        history_data = history_data[-1000:]
-        
-        # Save updated history
-        try:
-            with open(self.history_file, 'w', encoding='utf-8') as f:
-                json.dump(history_data, f, indent=2)
-        except OSError:
-            pass  # Silently fail if we can't save history
-    
-    def get_operation_history(self, limit: Optional[int] = None) -> List[SortOperation]:
-        """
-        Get operation history for undo functionality.
-        
-        Args:
-            limit: Maximum number of operations to return
-            
-        Returns:
-            List of SortOperation objects
-        """
-        if not self.history_file.exists():
-            return []
-        
-        try:
-            with open(self.history_file, 'r', encoding='utf-8') as f:
-                history_data = json.load(f)
-            
-            operations = [SortOperation.from_dict(data) for data in history_data]
-            
-            if limit:
-                operations = operations[-limit:]
-            
-            return list(reversed(operations))  # Most recent first
-            
-        except (json.JSONDecodeError, OSError, KeyError):
-            return []
-    
-    def undo_operation(self, operation_id: str) -> Tuple[int, int, List[str]]:
-        """
-        Undo a specific operation by moving files back.
-        
-        Args:
-            operation_id: ID of the operation to undo
-            
-        Returns:
-            Tuple of (successful_undos, failed_undos, errors)
-        """
-        operations = self.get_operation_history()
-        target_operations = [op for op in operations if op.operation_id == operation_id]
-        
-        if not target_operations:
-            return 0, 0, [f"Operation {operation_id} not found"]
-        
-        successful_undos = 0
-        failed_undos = 0
-        errors = []
-        
-        for operation in target_operations:
-            try:
-                # Only undo if the file is still at the destination
-                if operation.destination_path.exists():
-                    # Ensure source directory exists
-                    operation.source_path.parent.mkdir(parents=True, exist_ok=True)
-                    
-                    # Move file back
-                    shutil.move(str(operation.destination_path), str(operation.source_path))
-                    successful_undos += 1
-                else:
-                    failed_undos += 1
-                    errors.append(f"File not found at destination: {operation.destination_path}")
-                    
-            except (OSError, PermissionError, shutil.Error) as e:
-                failed_undos += 1
-                errors.append(f"Failed to undo {operation.destination_path}: {str(e)}")
-        
-        return successful_undos, failed_undos, errors
-    
+        start = datetime.now()
+        operation_id = str(uuid.uuid4())
+        moves, errors = self._plan(scan_result, custom_folder_names)
+        failed = len(errors)
+        if not dry_run and moves:
+            batch = self.execute_moves(moves, operation_id=operation_id)
+            moves = [move for move in batch['moves'] if move['status'] == 'completed']
+            failed += batch['failed_moves']
+            errors.extend(batch['errors'])
+        operations = [SortOperation(Path(move['source']), Path(move['destination']),
+                      _category(move['category']), operation_id, start) for move in moves]
+        return SortResult(operations, len(operations), failed,
+                          sum(move['snapshot']['size'] for move in moves),
+                          (datetime.now() - start).total_seconds(), errors, dry_run)
+
+    def preview_sort_operation(self, scan_result: ScanResult) -> Dict[Category, List[Tuple[Path, Path]]]:
+        moves, _ = self._plan(scan_result)
+        result = {_category(category): [] for category in scan_result.files_by_category}
+        for move in moves:
+            result[_category(move['category'])].append((Path(move['source']), Path(move['destination'])))
+        return result
+
     def set_conflicts_strategy(self, strategy: str) -> None:
-        """
-        Set the strategy for handling file conflicts.
-        
-        Args:
-            strategy: One of 'rename', 'skip', 'overwrite'
-        """
-        if strategy not in ['rename', 'skip', 'overwrite']:
+        if strategy == 'overwrite':
+            raise ValueError("Overwrite is unsupported: no recoverable backup; use rename or skip")
+        if strategy not in ('rename', 'skip'):
             raise ValueError(f"Invalid strategy: {strategy}")
         self.conflicts_strategy = strategy
-    
-    def preview_sort_operation(self, scan_result: ScanResult) -> Dict[FileCategory, List[Tuple[Path, Path]]]:
+
+    def get_operation_history(self, limit: Optional[int] = None) -> List[SortOperation]:
+        operations = []
+        for batch in self.list_batches():
+            for move in reversed(batch['moves']):
+                if move['status'] not in ('completed', 'legacy'):
+                    continue
+                try:
+                    operations.append(SortOperation(self._store.path(move['source']),
+                        self._store.path(move['destination']), _category(move['category']),
+                        batch['id'], datetime.fromisoformat(batch['created_at'])))
+                except (ValueError, TypeError):
+                    # Unsafe legacy path/category records are never exposed as
+                    # usable history, but their original file remains untouched.
+                    continue
+        return operations[:limit] if limit else operations
+
+    def undo_operation(self, operation_id: str) -> Tuple[int, int, List[str]]:
+        try:
+            batch = self.undo_batch(operation_id)
+            return batch['successful_undos'], batch['failed_undos'], batch['undo_errors']
+        except (ValueError, OSError, RuntimeError) as exc:
+            return 0, 0, [str(exc)]
+
+    def _save_operation_history(self, operations: List[SortOperation]) -> None:
+        """Compatibility for old callers that moved files outside this engine.
+
+        Such records lack write-ahead provenance and cannot be safely undone.
+        Preserve them as legacy records, never invent a successful fingerprint.
         """
-        Preview what files would be moved where.
-        
-        Args:
-            scan_result: Results from file scanning
-            
-        Returns:
-            Dictionary mapping categories to list of (source, destination) tuples
-        """
-        folder_names = self._get_folder_names()
-        preview: Dict[FileCategory, List[Tuple[Path, Path]]] = {}
-        
-        for category, files in scan_result.files_by_category.items():
-            category_folder = self.base_directory / folder_names[category]
-            moves = []
-            
-            for file_info in files:
-                destination = self._get_destination_path(file_info, category_folder, dry_run=True)
-                moves.append((file_info.path, destination))
-            
-            preview[category] = moves
-        
-        return preview
+        with self._store.locked() as root_fd:
+            data = self._store.load(root_fd)
+            for operation in operations:
+                batch = next((b for b in data['batches'] if b['id'] == operation.operation_id), None)
+                if batch is None:
+                    batch = self._store.new_batch(operation.operation_id)
+                    batch['created_at'] = operation.timestamp.isoformat()
+                    data['batches'].append(batch)
+                elif batch.get('request_hash'):
+                    raise ValueError("Cannot append legacy records to a journaled batch")
+                batch['moves'].append(dict(id=str(uuid.uuid4()), source=str(operation.source_path),
+                    destination=str(operation.destination_path), category=category_value(operation.category),
+                    status='legacy'))
+                self._store.summarize(batch)
+            self._store.save(root_fd, data)

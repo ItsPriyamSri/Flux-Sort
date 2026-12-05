@@ -1,239 +1,156 @@
-# FluxSort 🌊✨
+# FluxSort
 
-> A smart, AI-powered file organizer with a clean web UI — cross-platform, local-first, and privacy-respecting.
+A local-first Flutter desktop file organizer backed by Python. Choose a folder, inspect an explainable organization plan, approve changes, and review or undo a batch. The desktop workflow needs no account, API key, cloud service, or network access.
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-green.svg)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)
+Flutter is the primary desktop application. The existing `fluxsort` interactive CLI and `fluxsort-serve` React web interface remain available for compatibility; the web UI is a separate legacy interface, not the desktop product.
 
-FluxSort v2 transforms cluttered directories into organized beauty. Unlike dumb extension-only sorters, it learns **your personal folder taxonomy** — define categories like "Work", "Gaming", "College" — and uses **Gemini AI** to map files into them intelligently.
+## Desktop workflow
 
----
+1. **Choose a folder** using the native directory picker or drop a folder into Organize. Selecting a folder does not move anything. Hidden-file and recursive scanning are explicit settings.
+2. **Scan and preview** using the Simple or Detailed preset. Classification combines local extensions, bounded signature reads, metadata, and ordered custom rules. Inspect each file's evidence and explanation, proposed destination, and conflict status.
+3. **Review uncertain files.** Choose a category or leave them in place. Unknown or conflicting evidence is not permission to move a file. Rules can match extensions, filename patterns, or signatures.
+4. **Apply only after confirmation.** The engine checks the approved plan revision and source snapshots again, resolves conflicts by rename or skip, and reports per-file failures. There is no destructive overwrite option in the desktop flow.
+5. **History and undo.** Inspect whole batches, preview an undo, and confirm it. Files that changed or whose original paths are occupied require manual attention; partial undo is reported rather than silently overwriting data.
 
-## ✨ What's New in v2
-
-| Feature | Description |
-|---|---|
-| **Web UI** | Beautiful dark-mode browser interface at `localhost:8765` |
-| **AI Smart Sort** | Gemini 3.1 Flash Lite classifies files against your custom categories |
-| **Custom Taxonomy** | Define your own folder system with descriptions, icons, and colors |
-| **Human-in-the-loop** | AI proposes, you review and approve — files never move without you |
-| **30-day AI cache** | Same files aren't re-classified on repeat runs |
-| **Full Undo** | Every operation is logged; one-click revert from the History tab |
-
----
-
-## 🏗️ Architecture
-
-```
-Browser (localhost:8765)
-    │  HTTP / WebSocket
-    ▼
-FastAPI server (src/api/)        ← thin adapter, zero business logic
-    │  Python function calls
-    ▼
-Core (src/)                      ← unchanged from v1
-  file_detector.py  →  extension map (fast path, zero API calls)
-  file_scanner.py   →  directory traversal + manifest builder
-  file_sorter.py    →  file moves + collision handling + undo history
-  config.py         →  settings + taxonomy + API key (local only)
-    │
-    ▼
-AI Classifier (src/ai_classifier.py)
-  gemini-3.1-flash-lite  ←  only called for ambiguous/unknown files
-  30-day local cache     ←  ~/.config/fluxsort/ai_cache.json
-```
-
----
-
-## 🚀 Quick Start
+## Develop and run
 
 ### Prerequisites
-- Python 3.10+
-- Node.js 18+ (for the web UI)
-- A Gemini API key (optional — AI features degrade gracefully without one)
 
-### Install
+- Python 3.10+; CI uses Python 3.11.
+- Stable Flutter **3.41.x** (with its bundled Dart SDK).
+- Native Flutter toolchain for your host: Linux GTK3 development headers, clang, CMake, Ninja and pkg-config; Windows Visual Studio with Desktop development with C++; or macOS Xcode and its command-line tools (CocoaPods if requested by Flutter).
+- Run `flutter doctor -v` to check your host. The build helper does not install system packages or run `sudo`.
+
+From a checkout, create the Python environment:
 
 ```bash
-git clone https://github.com/ItsPriyamSri/Flux-Sort.git
-cd Flux-Sort
-pip install -e .
+python -m venv .venv
+# Linux / macOS
+source .venv/bin/activate
+# Windows PowerShell instead:
+# .venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev,packaging]"
 ```
 
-This installs all Python dependencies and registers two CLI commands:
-- `fluxsort` — the original interactive CLI (unchanged)
-- `fluxsort-serve` — starts the web UI
+Then start Flutter on the **current host**:
 
-### Build the Frontend (one-time)
+```bash
+cd desktop
+flutter pub get
+flutter run -d linux
+# On Windows use: flutter run -d windows
+# On macOS use:   flutter run -d macos
+```
+
+Flutter starts and owns the engine automatically. In a checkout it finds `.venv/bin/python` (`.venv\Scripts\python.exe` on Windows), then runs `python -m src.desktop_server`. Set `FLUXSORT_ROOT` to an absolute checkout path if discovery is unavailable, or `FLUXSORT_PYTHON` to an absolute Python executable to override the environment. Packaged apps use the bundled engine first and need no separately installed Python.
+
+### Local engine protocol
+
+`fluxsort-engine` is the installed transport entry point, not a second application that users normally launch manually. The parent supplies a random per-launch `FLUXSORT_TOKEN` of at least 32 characters, keeps the engine's stdin pipe open, and reads the first JSON stdout line, `{"port": ..., "version": "3.0.0"}`. The engine binds to `127.0.0.1` on an ephemeral port, requires `Authorization: Bearer <token>` on `/api/desktop` requests, and exits when the parent closes stdin. Do not publish the token, bind the engine publicly, or reuse it as a permanent service credential. `FLUXSORT_CONFIG_DIR` can isolate configuration for development/testing.
+
+## Build portable desktop artifacts
+
+Run from the repository root, using the Python environment with the `packaging` extra:
+
+```bash
+python scripts/build_desktop.py --help
+python scripts/build_desktop.py
+# Optional explicit native host:
+python scripts/build_desktop.py --platform linux
+# Build and test the bundled Python engine without Flutter/native GUI libraries:
+python scripts/build_desktop.py --engine-only
+# All relative output/work paths are resolved against the repository root:
+python scripts/build_desktop.py --output-dir dist/custom --work-dir build/custom
+```
+
+`--platform` accepts `linux`, `windows`, or `macos`, but must match the current host: neither Flutter nor PyInstaller cross-compilation is attempted. `--flutter PATH` selects a Flutter installation. Paths containing spaces are supported; subprocess arguments are passed separately, not composed into shell commands.
+
+The helper:
+
+- Freezes `scripts/engine_entry.py`, which imports `src.desktop_server` as a package, with PyInstaller `--onedir --name fluxsort-engine`. Python and imported runtime dependencies are bundled; desktop imports do not require the legacy Gemini integration.
+- Smoke-tests the frozen engine outside the checkout: startup/version, rejected unauthenticated access, authenticated health, a disposable-folder scan/preview/apply/undo roundtrip, and shutdown on stdin EOF.
+- Builds the native Flutter release, copies its complete bundle, and embeds the **entire** PyInstaller output, including `_internal` and runtime libraries. It repeats the engine smoke test at the final location.
+- Creates a fresh, uniquely named directory beneath `dist/desktop/` (or `--output-dir`) and a matching `.zip` on Windows or `.tar.gz` on Linux/macOS. POSIX archives preserve executable bits and macOS framework symlinks. It never broadly deletes or replaces an existing output directory; only its own temporary work directory is cleaned up.
+
+Expected extracted layouts:
+
+```text
+Linux                         Windows
+fluxsort                      fluxsort.exe
+sidecar/fluxsort-engine        sidecar/fluxsort-engine.exe
+sidecar/_internal/            sidecar/_internal/
+[Flutter libraries/data]      [Flutter libraries/data]
+
+macOS
+fluxsort.app/Contents/MacOS/fluxsort
+fluxsort.app/Contents/Resources/sidecar/fluxsort-engine
+fluxsort.app/Contents/Resources/sidecar/_internal/
+```
+
+Extract and keep the whole bundle together, then launch `fluxsort`, `fluxsort.exe`, or `fluxsort.app`. Engine-only artifacts contain `sidecar/` and are for development/testing, not a standalone graphical app. Linux still needs compatible host GUI/system libraries; bundled Python does not make an artifact portable across arbitrary Linux distributions or CPU architectures. Build on the oldest supported target environment and validate on real machines.
+
+### Signing and release limitations
+
+macOS builds target direct distribution, not the Mac App Store, and do not enable App Sandbox. The Python sidecar must open and pin directory ancestors while accessing user-selected roots, which the generated Flutter sandbox cannot support as configured. Normal macOS filesystem permissions and privacy prompts still apply. An App Store version would require a separate security-scoped-access design; do not simply enable sandbox entitlements and assume the sidecar works.
+
+These are **unsigned development artifacts**, not installers or production-trusted releases. Windows SmartScreen and macOS Gatekeeper may warn or block them. Embedding a sidecar changes the macOS app signature, so the helper applies an **ad-hoc** signature to the completed app for local testing, including nested code. This uses no identity or credentials and is not Developer ID signing or notarization. Production distribution requires a separately approved signing/notarization process covering the Python binary, libraries, frameworks, and final app; ad-hoc deep signing is not a substitute. No workflow publishes releases or uploads signing credentials.
+
+## Tests and CI
+
+From an activated environment at the repository root:
+
+```bash
+python -m pytest tests -v
+cd desktop
+flutter pub get
+flutter analyze
+flutter test
+```
+
+On Linux/macOS without activation, use `.venv/bin/python -m pytest tests -v`. The packaging helper always uses its own `sys.executable` for PyInstaller, so CI and Windows do not depend on a Unix virtualenv path.
+
+`.github/workflows/desktop.yml` runs Python tests, Flutter analysis/widget tests, native release builds, and frozen-engine smoke tests on Ubuntu, Windows, and macOS with Python 3.11 and stable Flutter 3.41.x. It uploads portable archives as short-lived workflow artifacts only. GUI launch, native picker/drop, real-folder scan/review/apply/undo, offline operation, accessibility, and clean-machine compatibility still require manual validation on each supported OS; engine health checks alone do not establish those properties.
+
+## Safety boundaries and limitations
+
+- Preview and approval are separate from execution. Source snapshots and root containment are revalidated; duplicate requests and stale plans must not grant fresh permission to move files.
+- Desktop apply/undo do **not overwrite** occupied paths. Symlinks, junctions/reparse points, and special files are not followed as ordinary input files. Safe filesystem operations use no-follow/descriptor-based primitives where available and fail closed rather than use an unsafe fallback.
+- Linux/macOS use no-follow directory descriptors and exclusive hard-link/unlink operations; Windows uses pinned Win32 handles, exclusive native rename, and OS byte-range locks. Cross-volume moves have no copy/delete fallback. Windows has no equivalent unprivileged directory fsync, and filesystems without stable file IDs may leave recovery conflicts. Windows/macOS native behavior still needs validation on those hosts before release; do not treat successful packaging as proof of filesystem safety.
+- Batch history is local to the selected root in `.fluxsort_operations.json`, with `.fluxsort.lock` for cooperating processes; existing `.fluxsort_history.json` is retained for compatibility. Keep these files with the folder. Atomic journals and recovery records reduce crash ambiguity, but are not backups.
+- Undo is conditional, not a guarantee against later edits, external renames, disk failures, unsupported filesystems, or hostile concurrent writers. Advisory locking cannot control other applications. Work from backups and test with disposable folders first; cross-device or unsupported safe operations may be refused.
+- A loopback address plus per-launch authentication limits access from websites and other local callers; it is not an OS sandbox or protection from a compromised user account. File contents and names stay local in the desktop workflow. Do not apply these desktop guarantees to legacy AI/web features without reviewing their separate behavior.
+
+## Compatibility interfaces
+
+Installing the Python package preserves all three commands:
+
+- `fluxsort`: existing interactive CLI.
+- `fluxsort-serve`: existing web server/browser interface.
+- `fluxsort-engine`: Flutter-owned local engine transport.
+
+To use the legacy web interface from a checkout (Node.js 18+ required):
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
-```
-
-### Run
-
-**Option A — Production (single command)**
-```bash
 fluxsort-serve
-# → Opens http://localhost:8765 in your browser automatically
 ```
 
-**Option B — Dev mode (hot-reload frontend)**
-```bash
-# Terminal 1
-python -m uvicorn src.api.server:app --port 8765
+The frontend assets are built separately; a Python wheel alone does not bundle the React UI. Existing optional Gemini functionality remains available to legacy callers and may send data to its configured provider if enabled. It is not used or needed by the new desktop engine. Existing Python dependency constraints are retained for compatibility.
 
-# Terminal 2
-cd frontend && npm run dev
-# → Open http://localhost:5173
-```
+## Repository layout
 
-**Option C — Legacy CLI (no UI needed)**
-```bash
-fluxsort
-```
+- `desktop/`: Flutter application and platform runners.
+- `src/`: Python classification, planning, safe operations, configuration, and APIs.
+- `scripts/build_desktop.py`: native packaging and frozen-engine validation.
+- `scripts/engine_entry.py`: package-aware PyInstaller bootstrap.
+- `tests/`: Python regression/integration tests.
+- `frontend/`: legacy React web interface.
+- `flux_sort.py`, `fluxsort_serve.py`: compatibility entry points, included in the wheel.
+- `docs/design/flutter-desktop-organizer.md`: original design and scope reference.
 
----
+## License
 
-## 🧭 Web UI Walkthrough
-
-### 1. Scan & Sort
-Choose a directory (quick-select Downloads, Desktop, or type a custom path).  
-Hit **⚡ Scan** — watch the live progress bar fill as files are discovered.  
-Then choose your sort mode:
-- **👁️ Preview & Sort** — standard extension-based categories
-- **🤖 AI Smart Sort** — uses your custom taxonomy + Gemini
-
-### 2. Preview
-Review the sort plan before anything is moved.  
-Each file is shown in its target category column.  
-AI-classified files show a confidence badge (green ✓ / amber ⚠).  
-**Reassign any file** by changing its category in the dropdown.  
-Click **✓ Execute Sort** when you're happy — a confirmation step protects you.
-
-### 3. History
-Every sort operation is logged with a full file list.  
-Click **↩ Undo** on any past operation to move all its files back instantly.
-
-### 4. My Categories
-Define your personal folder taxonomy for AI Smart Sort:
-- Give each category a name, description, color, and icon
-- The description is what the AI reads to make decisions — be specific
-- Example: `Work` → *"PDFs from college, project proposals, meeting notes, invoices, spreadsheets"*
-
-### 5. Settings
-- Paste your **Gemini API key** (stored locally at `~/.config/fluxsort/fluxsort.json`, never transmitted except to Google's API directly)
-- Configure the **weekly scheduler** (day + time)
-- Set your **conflict resolution strategy** (rename / skip / overwrite)
-
----
-
-## 📊 File Categories (Extension-Map Mode)
-
-| Category | Examples |
-|---|---|
-| 🖼️ Images | jpg, png, svg, heic, raw, webp |
-| 🎬 Videos | mp4, mkv, mov, avi, webm |
-| 📄 Documents | pdf, docx, txt, md, xlsx, pptx |
-| 🎵 Audio | mp3, flac, wav, aac, ogg |
-| 📦 Archives | zip, rar, 7z, tar.gz |
-| 💻 Code | py, js, ts, go, rs, cpp, sh |
-| ⚙️ System | exe, iso, dmg, deb, appimage |
-| 📱 Mobile | apk, ipa, aab |
-| 🌐 Web | html, css, scss |
-| 📊 Data | json, yaml, sql, db, csv |
-| 🔤 Fonts | ttf, otf, woff2 |
-| 🎮 3D Models | obj, fbx, stl, blend |
-| 📚 Ebooks | epub, mobi, azw3 |
-| ❓ Miscellaneous | everything else |
-
----
-
-## 🔑 Gemini API Key
-
-1. Get a free key at [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
-2. Open FluxSort → **Settings** → paste key → **Save Settings**
-3. Your key is stored at `~/.config/fluxsort/fluxsort.json` — never committed, never sent anywhere except Google's API
-
-> Without a key, FluxSort falls back to extension-map sorting silently. All other features work normally.
-
----
-
-## 🛡️ Safety Guarantees
-
-- **No file moves without approval** — the Preview screen is always shown first
-- **Immediate-directory only** — never touches files inside sub-folders
-- **Full undo** — every move is logged to `.fluxsort_history.json` in the sorted directory
-- **Conflict handling** — duplicate filenames are auto-renamed (`file (1).txt`) by default
-- **AI cache** — 30-day local cache means the same files aren't re-sent to Gemini on repeat runs
-
----
-
-## 🗂️ Project Structure
-
-```
-Flux-Sort/
-├── src/                        # Core Python modules
-│   ├── file_detector.py        # Extension-map classifier (14 categories)
-│   ├── file_scanner.py         # Directory traversal + ScanResult
-│   ├── file_sorter.py          # File moves + undo history (.fluxsort_history.json)
-│   ├── config.py               # Config + TaxonomyCategory dataclass
-│   ├── ai_classifier.py        # Gemini 3.1 Flash Lite + local cache
-│   └── api/                    # FastAPI adapter layer
-│       ├── server.py           # App + CORS + static file serving
-│       ├── models.py           # Pydantic v2 request/response models
-│       └── routes/             # scan, sort, history, taxonomy, settings, ai, browse
-├── frontend/                   # React 18 + Vite 5
-│   ├── src/
-│   │   ├── views/              # ScanView, PreviewView, SetupView, HistoryView, SettingsView
-│   │   ├── components/Layout/  # Sidebar, TopBar
-│   │   └── api/client.js       # All fetch + WebSocket calls
-│   └── dist/                   # Production build (gitignored, run npm run build)
-├── tests/
-│   └── test_file_detector.py   # Existing unit tests (still pass)
-├── flux_sort.py                # Legacy interactive CLI (unchanged)
-├── fluxsort_serve.py           # Web UI entry point
-└── pyproject.toml              # Package config + entry points
-```
-
----
-
-## 🗺️ Roadmap
-
-### ✅ Phase 1 — CLI (Complete)
-Extension-map sorting, preview, undo, cross-platform CLI
-
-### ✅ Phase 2 — Web UI + AI (Complete)
-FastAPI backend, React frontend, Gemini AI classifier, custom taxonomy, weekly scheduler config
-
-### 🔄 Phase 3 — Scheduler (Next)
-Background scheduler that auto-scans watched folders weekly and queues files for review without moving them
-
-### 📅 Phase 4 — Packaging
-PyInstaller single-binary for Windows / macOS / Linux (no Python required)
-
-### 🌟 Phase 5 — Tauri Native App
-Wrap the React frontend in a Tauri shell for a proper native desktop experience (~5 MB binary, system tray, OS notifications)
-
----
-
-## 🧪 Tests
-
-```bash
-python -m pytest tests/ -v
-```
-
----
-
-## 📄 License
-
-MIT — see [LICENSE](LICENSE)
-
----
-
-*"FluxSort learns how **you** think about your files — not how a generic algorithm does."* 🌊
+MIT.

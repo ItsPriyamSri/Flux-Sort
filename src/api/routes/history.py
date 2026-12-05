@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
+from starlette.concurrency import run_in_threadpool
 
 from ...file_sorter import FileSorter
 from ..models import HistoryEntry, HistoryResponse, UndoResponse
@@ -26,7 +27,7 @@ async def get_history(
 ) -> HistoryResponse:
     """Return operation history for a directory (defaults to cwd)."""
     sorter = _get_sorter(directory)
-    ops = sorter.get_operation_history(limit=limit)
+    ops = await run_in_threadpool(sorter.get_operation_history, limit=limit)
 
     entries = [
         HistoryEntry(
@@ -49,7 +50,7 @@ async def undo_operation(
 ) -> UndoResponse:
     """Undo all file moves associated with a specific operation ID."""
     sorter = _get_sorter(directory)
-    ok, fail, errors = sorter.undo_operation(operation_id)
+    ok, fail, errors = await run_in_threadpool(sorter.undo_operation, operation_id)
 
     if ok == 0 and fail == 0:
         raise HTTPException(

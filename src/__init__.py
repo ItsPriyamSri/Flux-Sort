@@ -1,5 +1,5 @@
-"""FluxSort - A beautiful CLI-first file organization tool."""
+"""FluxSort local file organization engine for desktop and CLI."""
 
-__version__ = "0.1.0"
+__version__ = "3.0.0"
 __author__ = "FluxSort Team"
-__description__ = "Transform cluttered directories into organized spaces with beautiful terminal interfaces"
+__description__ = "Explainable local file organization with preview, review, and safe undo"
