@@ -33,6 +33,7 @@ class FileInfo:
     extension: str
     size: int
     category: FileCategory
+    snapshot: Optional[dict] = None
     
     @property
     def size_mb(self) -> float:
@@ -276,7 +277,7 @@ class FileTypeDetector:
         Returns:
             FileInfo object or None if file doesn't exist
         """
-        if not file_path.exists() or not file_path.is_file():
+        if file_path.is_symlink() or not file_path.exists() or not file_path.is_file():
             return None
         
         try:
@@ -288,7 +289,9 @@ class FileTypeDetector:
                 name=file_path.name,
                 extension=file_path.suffix.lower(),
                 size=stat.st_size,
-                category=category
+                category=category,
+                snapshot={'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns,
+                          'device': stat.st_dev, 'inode': stat.st_ino},
             )
         except (OSError, PermissionError):
             return None

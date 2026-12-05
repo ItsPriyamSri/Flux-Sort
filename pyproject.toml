@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fluxsort"
-version = "2.0.0"
-description = "Smart file organizer with AI-powered classification"
+version = "3.0.0"
+description = "Local-first desktop file organizer with explainable review and safe undo"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -22,13 +22,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "httpx>=0.27"]
+packaging = ["pyinstaller>=6.0,<7"]
 
 [project.scripts]
 fluxsort = "flux_sort:main"
 fluxsort-serve = "fluxsort_serve:main"
+fluxsort-engine = "src.desktop_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"flux_sort.py" = "flux_sort.py"
+"fluxsort_serve.py" = "fluxsort_serve.py"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -68,7 +68,7 @@ def _build_scan_response(scan_id: str, result: ScanResult) -> ScanResultResponse
 @router.post("/scan", response_model=ScanStartResponse)
 async def start_scan(request: ScanRequest) -> ScanStartResponse:
     """Start a directory scan. Returns a scan_id; connect to WS for progress."""
-    target = Path(request.directory).expanduser()
+    target = Path(request.directory).expanduser().resolve()
     if not target.exists():
         raise HTTPException(status_code=404, detail=f"Directory not found: {target}")
     if not target.is_dir():
@@ -81,6 +81,11 @@ async def start_scan(request: ScanRequest) -> ScanStartResponse:
 
     loop = asyncio.get_running_loop()
 
+    def _emit(event: dict[str, Any]) -> None:
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(event)
+
     def _progress_cb(current: int, total: int) -> None:
         event: dict[str, Any] = {
             "type": "progress",
@@ -88,7 +93,7 @@ async def start_scan(request: ScanRequest) -> ScanStartResponse:
             "total": total,
             "percent": round(current / total * 100 if total > 0 else 0, 1),
         }
-        loop.call_soon_threadsafe(queue.put_nowait, event)
+        loop.call_soon_threadsafe(_emit, event)
 
     def _run_scan() -> None:
         try:
@@ -102,15 +107,15 @@ async def start_scan(request: ScanRequest) -> ScanStartResponse:
             _scan_results[scan_id] = result
             _scan_status[scan_id] = "completed"
             loop.call_soon_threadsafe(
-                queue.put_nowait, {"type": "done", "status": "completed"}
+                _emit, {"type": "done", "status": "completed"}
             )
         except Exception as exc:
             _scan_status[scan_id] = "error"
             loop.call_soon_threadsafe(
-                queue.put_nowait, {"type": "error", "message": str(exc)}
+                _emit, {"type": "error", "message": str(exc)}
             )
 
-    asyncio.create_task(loop.run_in_executor(None, _run_scan))
+    loop.run_in_executor(None, _run_scan)
 
     return ScanStartResponse(scan_id=scan_id, status="scanning")
 

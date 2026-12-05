@@ -45,6 +45,8 @@ class FluxSortConfig:
     auto_backup: bool = False
     max_file_size_mb: Optional[int] = None
 
+    desktop: Dict[str, Any] = field(default_factory=dict)
+
     # AI / Taxonomy
     taxonomy: List[Any] = None          # List[TaxonomyCategory] — stored as dicts via asdict()
     gemini_api_key: str = ""
@@ -171,13 +173,24 @@ class ConfigManager:
         try:
             config_data = asdict(config)
             
-            with open(self.config_file, 'w', encoding='utf-8') as f:
-                json.dump(config_data, f, indent=2, ensure_ascii=False)
-            
+            import tempfile
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self.config_dir,
+                                                 prefix='.fluxsort-', delete=False) as f:
+                    temporary = Path(f.name)
+                    json.dump(config_data, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temporary, self.config_file)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+
             self._config = config
             return True
             
-        except (OSError, json.JSONEncodeError) as e:
+        except (OSError, TypeError, ValueError) as e:
             print(f"Error saving config: {e}")
             return False
     
@@ -343,7 +356,7 @@ class ConfigManager:
             
             return True
             
-        except (OSError, json.JSONEncodeError):
+        except (OSError, TypeError, ValueError):
             return False
     
     def import_config(self, import_path: Path) -> bool:
