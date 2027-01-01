@@ -172,13 +172,16 @@ class Printer:
 
 # ── One-shot commands ────────────────────────────────────────────────────────
 
+NEEDS_YES = 'this needs a yes from you; run it in a terminal or pass --yes'
+
+
 def ask(question: str) -> bool:
     return input(f'  {question} [y/N] ').strip().lower() in ('y', 'yes')
 
 
 def need_terminal(assume_yes: bool) -> None:
     if not assume_yes and not sys.stdin.isatty():
-        raise Failure('this needs a yes from you; run it in a terminal or pass --yes')
+        raise Failure(NEEDS_YES)
 
 
 def quoted(path: Path) -> str:
@@ -419,7 +422,10 @@ def main(argv: list[str] | None = None) -> int:
         printer.err.print()
         return 130
     except EOFError:
-        return 1
+        # Windows calls its null device a terminal, so the question was asked.
+        print()
+        printer.problem(NEEDS_YES)
+        return 2
     except (Failure, ScanCancelled, OSError, ValueError, RuntimeError) as error:
         printer.problem(error)
         return 2 if isinstance(error, Failure) else 1

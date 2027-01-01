@@ -1,8 +1,11 @@
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+from src import cli
 
 
 def test_cli_scan_and_exit_preserves_files(tmp_path):
@@ -76,6 +79,20 @@ def test_sort_refuses_to_move_without_a_yes(tmp_path):
     root = inbox(tmp_path)
     result = fluxsort(tmp_path, 'sort', root, stdin=subprocess.DEVNULL)
     assert result.returncode == 2 and '--yes' in result.stderr
+    assert (root / 'notes.txt').is_file()
+
+
+def test_sort_explains_a_question_nobody_can_answer(tmp_path, monkeypatch, capsys):
+    # What Windows does when a scheduled job has no input.
+    class Null(io.StringIO):
+        def isatty(self):
+            return True
+
+    root = inbox(tmp_path)
+    monkeypatch.setenv('FLUXSORT_CONFIG_DIR', str(tmp_path / 'config'))
+    monkeypatch.setattr('sys.stdin', Null())
+    assert cli.main(['sort', str(root)]) == 2
+    assert '--yes' in capsys.readouterr().err
     assert (root / 'notes.txt').is_file()
 
 

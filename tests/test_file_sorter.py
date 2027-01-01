@@ -677,15 +677,17 @@ def test_cli_relative_root_and_scanner_paths(tmp_path, monkeypatch):
 def test_cancelling_a_large_batch_writes_the_journal_once(tmp_path, monkeypatch):
     moves = [make_move(tmp_path, f"{i}.txt", f"Documents/{i}.txt") for i in range(50)]
     cancelled, saves = threading.Event(), []
-    save = OperationStore.save
+    sorter = FileSorter(tmp_path)
+    store = type(sorter._store)  # Windows has its own.
+    save = store.save
 
     def counted(self, root_fd, data):
         if cancelled.is_set():
             saves.append(1)
         return save(self, root_fd, data)
 
-    monkeypatch.setattr(OperationStore, "save", counted)
-    result = FileSorter(tmp_path).execute_moves(
+    monkeypatch.setattr(store, "save", counted)
+    result = sorter.execute_moves(
         moves, progress_callback=lambda *_: cancelled.set(), cancel_event=cancelled)
     assert result["status"] == "cancelled"
     assert result["successful_moves"] == 1
