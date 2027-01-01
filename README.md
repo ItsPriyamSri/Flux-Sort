@@ -4,7 +4,7 @@ Organize messy folders without giving up control of your files.
 
 FluxSort is a desktop app that turns a cluttered folder into a tidy set of subfolders — Documents, Images, Videos, and so on. The part we care most about is that it never surprises you. Before it moves a single file, it shows you exactly what will go where and why. You review it, you approve it, and only then does anything happen.
 
-Everything runs on your own computer. There's no account to create, no cloud to upload to, and no AI service in the middle. The sorting engine is plain Python, and it's the same engine the command-line tool has always used.
+Everything runs on your own computer. There's no account to create, no cloud to upload to, and no AI service in the middle. The sorting engine is plain Python, and the desktop app and the command-line tool share it.
 
 ## Why you might like it
 
@@ -105,11 +105,46 @@ FluxSort is built around the idea that moving files is a big deal, so it errs on
 
 That said, no local tool can protect you from a failing disk, another program moving files mid-run, or a filesystem that doesn't support safe rename operations. Work from a backup and try it on a disposable folder first.
 
-## The command line still works
+## The command line
 
-Installing the Python package keeps all three commands around:
+`fluxsort` is a full-screen terminal app with the same preview, review, apply, and undo as the desktop app. It needs only Python.
 
-- `fluxsort` — the interactive command-line sorter.
+![FluxSort in a terminal: files grouped by destination folder under a colored strip showing how much goes where](docs/screenshots/cli.png)
+
+```bash
+fluxsort                  # choose a folder, then see the plan
+fluxsort ~/Downloads      # go straight to the plan
+```
+
+The strip along the top shows how the files divide between folders, and fills up as they move. The keys you can use are listed along the bottom; press `?` for all of them. The mouse works too.
+
+| Key | What it does |
+| --- | --- |
+| `1`–`4` | Organize, Review, History, Settings |
+| `space` | Move this file, or leave it where it is |
+| `c` | Send it to a different folder |
+| `a` | Apply the plan, after a confirmation |
+| `u` | Undo the last batch |
+| `/` | Filter the list |
+| `t` | Change the color theme |
+
+For scripts, each step is also a plain command:
+
+```bash
+fluxsort scan ~/Downloads           # print the plan, move nothing
+fluxsort scan ~/Downloads --json
+fluxsort sort ~/Downloads           # print the plan, ask, then move
+fluxsort sort ~/Downloads --yes     # no question, for scheduled jobs
+fluxsort history ~/Downloads
+fluxsort undo ~/Downloads
+```
+
+- Files that need review always stay where they are, even with `--yes`.
+- Settings are shared with the desktop app. `--preset detailed` uses the finer set of folders for one run.
+- If your font draws boxes instead of lines, add `--ascii`. `NO_COLOR` is respected, and `--plain` gives a numbered menu without the full-screen interface.
+
+Installing the package also adds two other commands:
+
 - `fluxsort-serve` — the legacy web interface (needs Node.js 18+ and a frontend build).
 - `fluxsort-engine` — the local engine transport the Flutter app uses.
 
@@ -123,7 +158,8 @@ The optional legacy Gemini features are still available to old callers but are n
 - `scripts/engine_entry.py` — the PyInstaller bootstrap.
 - `tests/` — Python regression and integration tests.
 - `frontend/` — the legacy React web interface.
-- `flux_sort.py`, `fluxsort_serve.py` — CLI entry points, shipped in the wheel.
+- `src/cli.py`, `src/tui.py`, `src/terminal.py` — the command line, its full-screen interface, and what they share.
+- `flux_sort.py`, `fluxsort_serve.py` — entry points, shipped in the wheel.
 - `docs/design/flutter-desktop-organizer.md` — the original design and scope.
 
 Run the Python tests from an activated environment:

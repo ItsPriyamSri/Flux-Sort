@@ -12,6 +12,7 @@ from .file_scanner import ScanCancelled, ScanResult
 
 
 SIMPLE_CATEGORIES = ['Documents', 'Images', 'Videos', 'Audio', 'Archives', 'Code', 'Other']
+USER_CHOICE = 'You selected this category. '
 _RESERVED = re.compile(r'^(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)', re.I)
 
 
@@ -149,8 +150,31 @@ def revise_plan(plan: dict, revision: int, changes: list[dict]) -> dict:
             if move['category'] not in updated['categories']:
                 updated['categories'].append(move['category'])
         move['requested_action'] = change['action']
-        if change['action'] == 'move':
-            move['reason'] = 'You selected this category. ' + move['reason']
+        if (change['action'] == 'move' and change.get('category') is not None
+                and not move['reason'].startswith(USER_CHOICE)):
+            move['reason'] = USER_CHOICE + move['reason']
     _destinations(updated)
     updated['revision'] += 1
     return updated
+
+
+def verify_unchanged(moves: list[dict], cancel_event: threading.Event | None = None) -> None:
+    """Refuse to apply a preview whose files were edited since it was built.
+
+    Missing files and changed snapshots are left to the operation store, which
+    reports them per item; this catches edits that preserve size and mtime.
+    """
+    for move in moves:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelled('Apply cancelled before any moves.')
+        path = Path(move['source'])
+        try:
+            if snapshot(path) != move['snapshot']:
+                continue
+            evidence = classify_file(path)['evidence']
+            changed = (path.stat().st_ctime_ns != move['change_ns'] or
+                       evidence.get('header_sha256') != move['evidence'].get('header_sha256'))
+        except (OSError, ValueError):
+            continue
+        if changed:
+            raise ValueError(f'{path.name} changed since the preview. Scan again before applying.')

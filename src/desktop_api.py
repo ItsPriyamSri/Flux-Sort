@@ -14,11 +14,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .classification import CATEGORIES, classify_file
+from .classification import CATEGORIES
 from .config import ConfigManager
 from .file_scanner import FileScanner, ScanCancelled
 from .file_sorter import FileSorter
-from .planner import SIMPLE_CATEGORIES, build_plan, canonical_root, revise_plan, snapshot, validate_folder
+from .planner import SIMPLE_CATEGORIES, build_plan, canonical_root, revise_plan, validate_folder, verify_unchanged
 from .operation_store import JournalError
 
 
@@ -214,19 +214,7 @@ class DesktopService:
                 raise ValueError('No files are ready to move. Resolve review items first.')
 
             def work(cancel, progress):
-                for move in moves:
-                    if cancel.is_set():
-                        raise ScanCancelled('Apply cancelled before any moves.')
-                    path = Path(move['source'])
-                    try:
-                        current = snapshot(path)
-                    except (OSError, ValueError):
-                        continue
-                    if current == move['snapshot']:
-                        evidence = classify_file(path)['evidence']
-                        if (path.stat().st_ctime_ns != move['change_ns'] or
-                                evidence.get('header_sha256') != move['evidence'].get('header_sha256')):
-                            raise ValueError(f'{path.name} changed since the preview. Scan again before applying.')
+                verify_unchanged(moves, cancel)
                 return FileSorter(Path(plan['root'])).execute_moves(
                     moves, operation_id=plan_id, idempotency_key=request.idempotency_key,
                     progress_callback=progress, cancel_event=cancel)
