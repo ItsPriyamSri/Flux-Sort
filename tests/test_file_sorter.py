@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import threading
+import zlib
 from pathlib import Path
 
 import pytest
@@ -356,17 +357,17 @@ def test_atomic_replace_failure_preserves_previous_journal(tmp_path, monkeypatch
 def test_journal_failure_at_each_transition_is_conservative(tmp_path, monkeypatch, stage):
     move = make_move(tmp_path)
     store_type = type(FileSorter(tmp_path)._store)
-    save = store_type.save
+    record = store_type.record
 
-    def fail_stage(self, fd, data):
-        if data["batches"][-1]["moves"][0]["status"] == stage:
+    def fail_stage(self, fd, data, move, **kwargs):
+        if move["status"] == stage:
             raise JournalError("power loss at " + stage)
-        return save(self, fd, data)
+        return record(self, fd, data, move, **kwargs)
 
-    monkeypatch.setattr(store_type, "save", fail_stage)
+    monkeypatch.setattr(store_type, "record", fail_stage)
     with pytest.raises(JournalError):
         FileSorter(tmp_path).execute_moves([move], "crash")
-    monkeypatch.setattr(store_type, "save", save)
+    monkeypatch.setattr(store_type, "record", record)
     batch = FileSorter(tmp_path).list_batches()[0]
     assert Path(move["source"]).exists() or Path(move["destination"]).exists()
     if stage == "completed":
@@ -490,6 +491,15 @@ def test_cross_process_lock_serializes_and_is_not_deleted(tmp_path):
     assert (tmp_path / OperationStore.LOCK).stat().st_ino == inode
 
 
+def logged_status(root):
+    """The status on disk of the only move in a running batch."""
+    journal = json.loads((root / OperationStore.JOURNAL).read_text())
+    header, *entries = [json.loads(line.split(" ", 1)[1])
+                        for line in (root / OperationStore.LOG).read_text().splitlines()]
+    assert (journal["version"], journal["log"]) == (2, header["log"])
+    return entries[-1][-1][1]["status"]
+
+
 @requires_posix_links
 def test_write_ahead_precedes_each_file_mutation(tmp_path, monkeypatch):
     move = make_move(tmp_path)
@@ -497,7 +507,7 @@ def test_write_ahead_precedes_each_file_mutation(tmp_path, monkeypatch):
     observed = []
 
     def state():
-        return json.loads((tmp_path / OperationStore.JOURNAL).read_text())["batches"][0]["moves"][0]["status"]
+        return logged_status(tmp_path)
 
     def checked_mkdir(name, *args, **kwargs):
         if name == "Documents":
@@ -598,14 +608,14 @@ def test_idempotency_operation_id_and_key_must_not_select_different_batches(tmp_
 
 def _crash_worker(root, move, stage):
     store_type = type(FileSorter(root)._store)
-    save = store_type.save
+    record = store_type.record
 
-    def crash(self, fd, data):
-        save(self, fd, data)
-        if data["batches"][0]["moves"][0]["status"] == stage:
+    def crash(self, fd, data, move, **kwargs):
+        record(self, fd, data, move, **kwargs)
+        if move["status"] == stage:
             os._exit(31)
 
-    store_type.save = crash
+    store_type.record = crash
     FileSorter(root).execute_moves([move], "crashed")
 
 
@@ -694,3 +704,128 @@ def test_cancelling_a_large_batch_writes_the_journal_once(tmp_path, monkeypatch)
     assert sum(move["status"] == "cancelled" for move in result["moves"]) == 49
     assert len(saves) == 1
     assert FileSorter(tmp_path).list_batches()[0]["status"] == "cancelled"
+
+
+def test_journal_is_written_twice_however_many_files_move(tmp_path, monkeypatch):
+    moves = [make_move(tmp_path, f"{i}.txt", f"Documents/{i}.txt") for i in range(50)]
+    sorter, saves = FileSorter(tmp_path), []
+    store = type(sorter._store)
+    save = store.save
+    monkeypatch.setattr(store, "save", lambda *args: (saves.append(1), save(*args)))
+    assert sorter.execute_moves(moves, "batch")["successful_moves"] == 50
+    assert len(saves) == 2
+    saves.clear()
+    assert sorter.undo_batch("batch")["successful_undos"] == 50
+    assert len(saves) == 2
+    assert json.loads((tmp_path / OperationStore.JOURNAL).read_text())["version"] == 1
+    assert not (tmp_path / OperationStore.LOG).exists()
+
+
+class Crash(BaseException):
+    """The process stops here; nothing may handle it."""
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_crash_at_any_point_never_loses_a_file(tmp_path, monkeypatch, undo):
+    fsync = os.fsync
+    for point in range(200):
+        root = tmp_path / str(point)
+        root.mkdir()
+        moves = [make_move(root, f"{i}.txt", f"Documents/{i}.txt") for i in range(3)]
+        if undo:
+            FileSorter(root).execute_moves(moves, "batch")
+        calls = iter(range(point))
+
+        def crash(fd):
+            if next(calls, None) is None:
+                raise Crash
+            fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", crash)
+        try:
+            if undo:
+                FileSorter(root).undo_batch("batch")
+            else:
+                FileSorter(root).execute_moves(moves, "batch")
+            finished = True
+        except Crash:
+            finished = False
+        monkeypatch.setattr(os, "fsync", fsync)
+
+        batches = FileSorter(root).list_batches()
+        recorded = batches[0]["moves"] if batches else [dict(status="cancelled")] * 3
+        for move, result in zip(moves, recorded):
+            there = (Path(move["source"]).exists(), Path(move["destination"]).exists())
+            state = result.get("undo_status") if undo else result["status"]
+            if there == (True, True):
+                assert state == ("conflict" if undo else "recovery_conflict")
+            elif undo:
+                # A file that was not reached is still recorded as moved.
+                assert there == ((True, False) if state == "undone" else (False, True))
+            else:
+                assert there == ((False, True) if state == "completed" else (True, False))
+        # Whatever is left can be read again and used for the next batch.
+        extra = make_move(root, "extra.txt", "Documents/extra.txt")
+        assert FileSorter(root).execute_moves([extra], "next")["successful_moves"] == 1
+        if finished:
+            break
+    assert finished and point > 5
+
+
+def _unfinished(root, monkeypatch):
+    """Stop a batch of three after the second file has moved."""
+    moves = [make_move(root, f"{i}.txt", f"Documents/{i}.txt") for i in range(3)]
+    store = type(FileSorter(root)._store)
+    record = store.record
+
+    def stop(self, fd, data, move, **kwargs):
+        record(self, fd, data, move, **kwargs)
+        if move["id"] == "1.txt" and move["status"] == "completed":
+            raise Crash
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "record", stop)
+        with pytest.raises(Crash):
+            FileSorter(root).execute_moves(moves, "batch")
+    return root / OperationStore.LOG
+
+
+def test_recovery_ignores_a_line_that_was_still_being_written(tmp_path, monkeypatch):
+    log = _unfinished(tmp_path, monkeypatch)
+    log.write_bytes(log.read_bytes() + b'00000000 [[2, {"status": "completed"')
+    batch = FileSorter(tmp_path).list_batches()[0]
+    assert [move["status"] for move in batch["moves"]] == ["completed", "completed", "cancelled"]
+    assert not log.exists()
+    assert FileSorter(tmp_path).undo_batch("batch")["successful_undos"] == 2
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "another", "link"])
+def test_damaged_log_fails_closed(tmp_path, monkeypatch, damage):
+    log = _unfinished(tmp_path, monkeypatch)
+    journal = tmp_path / OperationStore.JOURNAL
+    before, contents = journal.read_bytes(), log.read_bytes()
+    log.unlink()
+    if damage == "changed":
+        log.write_bytes(contents.replace(b"intent", b"INTENT", 1))
+    elif damage == "another":
+        line = b'{"log": "other", "batch": "batch"}'
+        log.write_bytes(b"%08x %s\n" % (zlib.crc32(line), line))
+    elif damage == "link":
+        (tmp_path / "elsewhere").write_bytes(contents)
+        symlink_or_skip(log, tmp_path / "elsewhere")
+    with pytest.raises(JournalError):
+        FileSorter(tmp_path).list_batches()
+    assert journal.read_bytes() == before
+
+
+def test_changes_during_a_batch_are_still_noticed(tmp_path):
+    """Contents are checked when a file's turn comes, not only at the start."""
+    moves = [make_move(tmp_path, f"{i}.txt", f"Documents/{i}.txt") for i in range(2)]
+
+    def edit(current, total):
+        if current == 1:
+            Path(moves[1]["source"]).write_text("edited meanwhile, by someone else")
+
+    batch = FileSorter(tmp_path).execute_moves(moves, progress_callback=edit)
+    assert [move["status"] for move in batch["moves"]] == ["completed", "failed"]
+    assert Path(moves[1]["source"]).read_text() == "edited meanwhile, by someone else"

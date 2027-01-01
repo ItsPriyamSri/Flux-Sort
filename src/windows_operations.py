@@ -26,7 +26,7 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .operation_store import JournalError, OperationStore, _unique_object, snapshot
+from .operation_store import JournalError, OperationStore, snapshot
 
 
 # Importing this module on POSIX is harmless (including test collection).
@@ -342,7 +342,7 @@ class WindowsOperationStore(OperationStore):
             with _open(parent.path / name) as handle:
                 return _fingerprint(handle, expected)
 
-    def _read_json(self, root_fd, name):
+    def _read_metadata(self, root_fd, name):
         try:
             with _open(root_fd.path / name, metadata=True) as handle:
                 before = _state(handle)
@@ -354,14 +354,22 @@ class WindowsOperationStore(OperationStore):
                     chunks.append(block)
                 if _state(handle) != before or _info(handle).links != 1:
                     raise ValueError("Metadata changed while reading")
-                value = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=_unique_object)
-                if value is None:
-                    raise ValueError("Null is not a valid journal/history")
-                return value
+                return b"".join(chunks)
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
             raise JournalError(f"Cannot read {name}: {exc}") from exc
+
+    @contextmanager
+    def _new_log(self, root_fd):
+        with _open(root_fd.path / self.LOG, access=_READ | _WRITE,
+                   disposition=_CREATE_NEW, metadata=True) as handle:
+            # Use a writable CRT descriptor for the exclusively created file.
+            handle.fd = msvcrt.open_osfhandle(handle.value, os.O_RDWR | os.O_BINARY)
+            yield handle.fd
+
+    def _unlink_log(self, root_fd):
+        os.unlink(_native(root_fd.path / self.LOG))
 
     def save(self, root_fd, data):
         temporary = root_fd.path / f".fluxsort-journal-{uuid.uuid4().hex}.tmp"
@@ -402,13 +410,14 @@ class WindowsOperationStore(OperationStore):
 
         def intent(stage):
             move[key] = stage
-            self.save(root_fd, data)
+            self.record(root_fd, data, move)
 
         with self.parent(root_fd, source) as (src_parent, src_name):
             # This single handle owns both the bytes we verify and the object
             # we rename. Existing writers cause a sharing violation, not a race.
             with _open(src_parent.path / src_name, access=_READ | _DELETE) as handle:
-                if _fingerprint(handle, fp["snapshot"]) != fp:
+                # The contents are read again below, just before the rename.
+                if _state(handle)[0] != fp["snapshot"]:
                     raise ValueError("Source changed before move")
                 with self.parent(root_fd, destination, lambda: intent("directory_intent")) as (dst_parent, dst_name):
                     if os.fstat(dst_parent.fileno()).st_dev != fp["snapshot"]["device"]:
@@ -427,4 +436,4 @@ class WindowsOperationStore(OperationStore):
                         raise ValueError("File changed during rename")
                     move[key] = "undone" if undo else "completed"
                     move.pop("undo_error" if undo else "error", None)
-                    self.save(root_fd, data)
+                    self.record(root_fd, data, move, durable=False)

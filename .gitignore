@@ -68,6 +68,7 @@ pnpm-debug.log*
 # Operation history — lives in the sorted directory, never in the repo
 .fluxsort_history.json
 .fluxsort_operations.json
+.fluxsort_operations.log
 .fluxsort.lock
 .fluxsort-journal-*.tmp
 

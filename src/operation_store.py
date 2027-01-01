@@ -4,14 +4,22 @@ The journal is independent of the legacy history, which is never rewritten.
 This adapter requires POSIX dir-fd/no-follow primitives; Windows overrides the
 I/O primitives in windows_operations while reusing the journal state machine.
 Advisory locks serialize cooperating processes, not arbitrary filesystem writers.
+
+While a batch runs, the journal is published once, naming a write-ahead log.
+Every step is then one fsynced line in that log, so its cost does not grow with
+the batch. Finishing publishes the journal again and drops the log; loading an
+unfinished journal replays the log first. The running journal has version 2 so
+that releases without the log refuse it instead of misreading its moves.
 """
 
 import copy
+import errno
 import hashlib
 import json
 import os
 import stat
 import uuid
+import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,13 +61,18 @@ def is_link(info):
 
 class OperationStore:
     JOURNAL = ".fluxsort_operations.json"
+    LOG = ".fluxsort_operations.log"
     LOCK = ".fluxsort.lock"
     LEGACY = ".fluxsort_history.json"
+    # What a running batch may change about a move.
+    PROGRESS = ("status", "error", "fingerprint", "undo_status", "undo_error")
 
     def __init__(self, root):
         if ".." in Path(root).parts:
             raise ValueError("Parent traversal is not allowed in the root")
         self.root = Path(os.path.abspath(root))
+        self._log_fd = None
+        self._unlogged = []
 
     def path(self, value):
         path = Path(value)
@@ -181,7 +194,8 @@ class OperationStore:
             finally:
                 os.close(file_fd)
 
-    def _read_json(self, root_fd, name):
+    def _read_metadata(self, root_fd, name):
+        """Return the bytes of a private metadata file, or None if absent."""
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                          dir_fd=root_fd)
@@ -193,17 +207,133 @@ class OperationStore:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise JournalError(f"Unsafe metadata file: {name}")
-            with os.fdopen(fd, "r", encoding="utf-8") as stream:
+            with os.fdopen(fd, "rb") as stream:
                 fd = None
-                value = json.load(stream, object_pairs_hook=_unique_object)
-                if value is None:
-                    raise ValueError("Null is not a valid journal/history")
-                return value
-        except (ValueError, OSError) as exc:
+                return stream.read()
+        except OSError as exc:
             raise JournalError(f"Cannot read {name}: {exc}") from exc
         finally:
             if fd is not None:
                 os.close(fd)
+
+    def _read_json(self, root_fd, name):
+        contents = self._read_metadata(root_fd, name)
+        if contents is None:
+            return None
+        try:
+            value = json.loads(contents.decode("utf-8"), object_pairs_hook=_unique_object)
+            if value is None:
+                raise ValueError("Null is not a valid journal/history")
+            return value
+        except ValueError as exc:
+            raise JournalError(f"Cannot read {name}: {exc}") from exc
+
+    @contextmanager
+    def _new_log(self, root_fd):
+        """Yield a descriptor for a new, empty log that is private to us."""
+        fd = os.open(self.LOG, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=root_fd)
+        try:
+            os.fsync(root_fd)
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _unlink_log(self, root_fd):
+        os.unlink(self.LOG, dir_fd=root_fd)
+
+    def _drop_log(self, root_fd):
+        try:
+            self._unlink_log(root_fd)
+        except OSError:
+            pass  # No journal names it any more, and the next batch replaces it.
+
+    def _append(self, value):
+        payload = json.dumps(value, allow_nan=False).encode("utf-8")
+        line = memoryview(b"%08x %s\n" % (zlib.crc32(payload), payload))
+        try:
+            while line:
+                line = line[os.write(self._log_fd, line):]
+            os.fsync(self._log_fd)
+        except OSError as exc:
+            raise JournalError(f"Journal write failed: {exc}") from exc
+
+    @contextmanager
+    def logged(self, root_fd, data, batch):
+        """Publish the journal, log each recorded step, then publish the result.
+
+        An exception leaves the journal and its log for the next load to recover.
+        """
+        name = str(uuid.uuid4())
+        try:
+            try:
+                self._unlink_log(root_fd)
+            except FileNotFoundError:
+                pass
+            log = self._new_log(root_fd)
+            self._log_fd = log.__enter__()
+        except OSError as exc:
+            raise JournalError(f"Journal write failed: {exc}") from exc
+        self._unlogged = []
+        self._positions = {id(move): index for index, move in enumerate(batch["moves"])}
+        try:
+            self._append(dict(log=name, batch=batch["id"]))
+            data.update(version=2, log=name)
+            self.save(root_fd, data)
+            yield
+        finally:
+            self._log_fd = None
+            log.__exit__(None, None, None)
+            # Keep the log on any failure: a journal that names it may be on
+            # disk even if saving that journal reported an error.
+        self.summarize(batch)
+        self.publish(root_fd, data)
+
+    def publish(self, root_fd, data):
+        """Save a journal that stands on its own, then drop the log."""
+        data["version"] = 1
+        data.pop("log", None)
+        self.save(root_fd, data)
+        self._drop_log(root_fd)
+
+    def record(self, root_fd, data, move, durable=True):
+        """Log a move's progress. Durable records precede what they announce.
+
+        A result may wait for the next durable record: if it is lost, recovery
+        works it out again from the intent before it. Keeping it in the same
+        line means that only the last line of a log can ever be incomplete.
+        """
+        self._unlogged.append([self._positions[id(move)],
+                               {key: move[key] for key in self.PROGRESS if key in move}])
+        if durable:
+            self._append(self._unlogged)
+            self._unlogged = []
+
+    def _replay(self, root_fd, data):
+        contents = self._read_metadata(root_fd, self.LOG)
+        if contents is None:
+            raise ValueError("The log of an unfinished batch is missing")
+        lines = contents.split(b"\n")
+        lines.pop()  # Empty, or a line that was still being written.
+        entries = []
+        for number, line in enumerate(lines, 1):
+            checksum, _, payload = line.partition(b" ")
+            if checksum != b"%08x" % zlib.crc32(payload):
+                if number == len(lines):
+                    break  # Its fsync never returned, so nothing followed it.
+                raise ValueError("The log of an unfinished batch is damaged")
+            entries.append(json.loads(payload, object_pairs_hook=_unique_object))
+        if not entries or entries[0]["log"] != data["log"]:
+            raise ValueError("The log belongs to another batch")
+        moves = self.find_batch(data, entries[0]["batch"])["moves"]
+        for entry in entries[1:]:
+            for index, progress in entry:
+                if type(index) is not int or index < 0 or not set(progress) <= set(self.PROGRESS):
+                    raise ValueError("Invalid log entry")
+                move = moves[index]
+                for key in self.PROGRESS:
+                    move.pop(key, None)
+                move.update(progress)
 
     def save(self, root_fd, data):
         """Atomically publish and fsync the entire journal, or fail closed."""
@@ -237,9 +367,12 @@ class OperationStore:
         if data is None:
             data = dict(version=1, root=str(self.root), batches=[])
         try:
-            if (data["version"] != 1 or data["root"] != str(self.root)
-                    or not isinstance(data["batches"], list)):
+            unfinished = data["version"] == 2
+            if (data["version"] not in (1, 2) or data["root"] != str(self.root)
+                    or not isinstance(data["batches"], list) or unfinished != ("log" in data)):
                 raise ValueError("Invalid journal header")
+            if unfinished:
+                self._replay(root_fd, data)
             ids = set()
             keys = {"apply_keys": set(), "undo_keys": set()}
             for batch in data["batches"]:
@@ -291,9 +424,9 @@ class OperationStore:
                         source=record["source_path"], destination=record["destination_path"],
                         category=record["category"], status="legacy"))
                 data["batches"].extend(groups.values())
-        except (KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
             raise JournalError(f"Invalid journal/history: {exc}") from exc
-        changed = False
+        changed = unfinished
         for batch in data["batches"]:
             for move in batch["moves"]:
                 if move["status"] in {"pending", "directory_intent", "link_intent", "unlink_intent"}:
@@ -304,7 +437,7 @@ class OperationStore:
                     changed = True
             self.summarize(batch)
         if changed:
-            self.save(root_fd, data)
+            self.publish(root_fd, data)
         return data
 
     @staticmethod
@@ -381,13 +514,27 @@ class OperationStore:
             move[key] = "conflict" if undo else "recovery_conflict"
         move[error] = "Interrupted operation; filesystem state requires review (no recovery mutation)"
 
-    def validate_move(self, root_fd, move, undo=False):
+    def check_move(self, root_fd, move):
+        """Find moves that cannot work without reading any file contents."""
+        source, destination = self._endpoints(root_fd, move)
+        self._validate_snapshot(move.get("snapshot"))
+        found = self.inspect(root_fd, source)
+        if found is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source.name)
+        if found != move["snapshot"]:
+            raise ValueError("Source snapshot is stale")
+
+    def _endpoints(self, root_fd, move, undo=False):
         source = self.path(move["destination"] if undo else move["source"])
         destination = self.path(move["source"] if undo else move["destination"])
         if source == destination:
             raise ValueError("Source and destination are unchanged")
         if self.inspect(root_fd, destination) is not None:
             raise ValueError("Destination is occupied; overwrite is forbidden")
+        return source, destination
+
+    def validate_move(self, root_fd, move, undo=False):
+        source, destination = self._endpoints(root_fd, move, undo)
         if undo:
             if not move.get("fingerprint"):
                 raise ValueError("Legacy history has no verifiable fingerprint; unsafe undo refused")
@@ -406,7 +553,7 @@ class OperationStore:
 
         def intent(stage):
             move[key] = stage
-            self.save(root_fd, data)
+            self.record(root_fd, data, move)
 
         with self.parent(root_fd, source) as (src_fd, src_name):
             with self.parent(root_fd, destination, lambda: intent("directory_intent")) as (dst_fd, dst_name):
@@ -431,8 +578,9 @@ class OperationStore:
                     raise
                 os.fsync(dst_fd)
                 intent("unlink_intent")
+                # Both names are one inode, so its contents are read only once.
                 if (self.fingerprint(root_fd, source) != fp
-                        or self.fingerprint(root_fd, destination) != fp):
+                        or self.inspect(root_fd, destination) != fp["snapshot"]):
                     raise ValueError("File changed during move; both names retained")
                 # Verify pinned entries as well as their root-relative paths.
                 for fd, name in ((src_fd, src_name), (dst_fd, dst_name)):
@@ -442,7 +590,7 @@ class OperationStore:
                 os.fsync(src_fd)
                 move[key] = "undone" if undo else "completed"
                 move.pop("undo_error" if undo else "error", None)
-                self.save(root_fd, data)
+                self.record(root_fd, data, move, durable=False)
 
     def execute(self, moves, operation_id=None, idempotency_key=None,
                 progress_callback=None, cancel_event=None):
@@ -484,7 +632,7 @@ class OperationStore:
                     sources.setdefault(move["source"], []).append(move)
                     destinations.setdefault(move["destination"], []).append(move)
                     ids.setdefault(move["id"], []).append(move)
-                    self.validate_move(root_fd, move)
+                    self.check_move(root_fd, move)
                 except (OSError, ValueError) as exc:
                     move.update(status="failed", error=str(exc))
             for group in list(sources.values()) + list(destinations.values()) + list(ids.values()):
@@ -495,36 +643,31 @@ class OperationStore:
                 for move in sources[path] + destinations[path]:
                     move.update(status="failed", error="Overlapping source/destination plans are forbidden")
             data["batches"].append(batch)
-            self.save(root_fd, data)
-            for index, move in enumerate(requested):
-                cancelled = cancel_event is not None and cancel_event.is_set()
-                if move["status"] == "pending" and cancelled:
-                    # Nothing on disk changes, and recovery also reads pending
-                    # as cancelled, so the save after the loop covers them all.
-                    move.update(status="cancelled", error="Cancelled before move")
-                elif move["status"] == "pending":
-                    try:
-                        self.transfer(root_fd, data, move)
-                    except JournalError:
-                        raise
-                    except (OSError, ValueError) as exc:
-                        if move["status"] in {"link_intent", "unlink_intent"}:
-                            self.recover_move(root_fd, move)
-                        else:
-                            move["status"] = "failed"
-                        move["error"] = str(exc)
-                    self.save(root_fd, data)
-                if not cancelled:
-                    self.summarize(batch)
-                if progress_callback is not None:
-                    # Match the scanner's (current, total) callback convention.
-                    # A broken observer cannot leave a safe batch half-applied.
-                    try:
-                        progress_callback(index + 1, len(requested))
-                    except Exception:
-                        pass
-            self.summarize(batch)
-            self.save(root_fd, data)
+            with self.logged(root_fd, data, batch):
+                for index, move in enumerate(requested):
+                    if move["status"] == "pending" and cancel_event is not None and cancel_event.is_set():
+                        # Nothing on disk changes, and recovery also reads pending
+                        # as cancelled, so this needs no record of its own.
+                        move.update(status="cancelled", error="Cancelled before move")
+                    elif move["status"] == "pending":
+                        try:
+                            self.transfer(root_fd, data, move)
+                        except JournalError:
+                            raise
+                        except (OSError, ValueError) as exc:
+                            if move["status"] in {"link_intent", "unlink_intent"}:
+                                self.recover_move(root_fd, move)
+                            else:
+                                move["status"] = "failed"
+                            move["error"] = str(exc)
+                            self.record(root_fd, data, move, durable=False)
+                    if progress_callback is not None:
+                        # Match the scanner's (current, total) callback convention.
+                        # A broken observer cannot leave a safe batch half-applied.
+                        try:
+                            progress_callback(index + 1, len(requested))
+                        except Exception:
+                            pass
             return copy.deepcopy(batch)
 
     def list_batches(self):
@@ -573,25 +716,23 @@ class OperationStore:
                     return copy.deepcopy(batch)
             if idempotency_key is not None:
                 batch.setdefault("undo_keys", []).append(idempotency_key)
-            self.save(root_fd, data)
-            for move in reversed(batch["moves"]):
-                if move["status"] == "recovery_conflict":
-                    move.update(undo_status="conflict",
-                                undo_error="Cannot undo an unresolved interrupted move; manual review required")
-                    continue
-                if move["status"] not in {"completed", "legacy"} or move.get("undo_status") == "undone":
-                    continue
-                try:
-                    self.transfer(root_fd, data, move, undo=True)
-                except JournalError:
-                    raise
-                except (OSError, ValueError) as exc:
-                    if move.get("undo_status") in {"link_intent", "unlink_intent"}:
-                        self.recover_move(root_fd, move, undo=True)
-                    else:
-                        move["undo_status"] = "conflict"
-                    move["undo_error"] = str(exc)
-                self.save(root_fd, data)
-            self.summarize(batch)
-            self.save(root_fd, data)
+            with self.logged(root_fd, data, batch):
+                for move in reversed(batch["moves"]):
+                    if move["status"] == "recovery_conflict":
+                        move.update(undo_status="conflict",
+                                    undo_error="Cannot undo an unresolved interrupted move; manual review required")
+                        continue
+                    if move["status"] not in {"completed", "legacy"} or move.get("undo_status") == "undone":
+                        continue
+                    try:
+                        self.transfer(root_fd, data, move, undo=True)
+                    except JournalError:
+                        raise
+                    except (OSError, ValueError) as exc:
+                        if move.get("undo_status") in {"link_intent", "unlink_intent"}:
+                            self.recover_move(root_fd, move, undo=True)
+                        else:
+                            move["undo_status"] = "conflict"
+                        move["undo_error"] = str(exc)
+                        self.record(root_fd, data, move, durable=False)
             return copy.deepcopy(batch)

@@ -341,7 +341,9 @@ def test_durable_intents_precede_mkdir_and_native_rename(tmp_path, monkeypatch):
     observed = []
 
     def stage():
-        return json.loads((tmp_path / win.WindowsOperationStore.JOURNAL).read_text())["batches"][0]["moves"][0]["status"]
+        # The newest log line, read while the batch still holds the file open.
+        line = (tmp_path / win.WindowsOperationStore.LOG).read_text().splitlines()[-1]
+        return json.loads(line.split(" ", 1)[1])[-1][1]["status"]
 
     def checked_mkdir(*args, **kwargs):
         observed.append(stage())
@@ -446,14 +448,14 @@ def _crash_worker(root, move, after_rename):
 
         win._rename = crash
     else:
-        save = win.WindowsOperationStore.save
+        record = win.WindowsOperationStore.record
 
-        def crash(self, handle, data):
-            save(self, handle, data)
-            if data["batches"][0]["moves"][0]["status"] == "unlink_intent":
+        def crash(self, handle, data, move, **kwargs):
+            record(self, handle, data, move, **kwargs)
+            if move["status"] == "unlink_intent":
                 os._exit(31)
 
-        win.WindowsOperationStore.save = crash
+        win.WindowsOperationStore.record = crash
     FileSorter(root).execute_moves([move], "crashed")
 
 
