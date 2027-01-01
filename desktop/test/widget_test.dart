@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxsort/core/api.dart';
 import 'package:fluxsort/core/controller.dart';
+import 'package:fluxsort/features/common.dart';
+import 'package:fluxsort/features/inspector.dart';
 import 'package:fluxsort/main.dart';
+import 'package:fluxsort/ui/flow.dart';
 
 Json settings({String theme = 'light'}) => {
   'preset': 'simple',
@@ -177,16 +181,27 @@ void main() {
       c.root = '/work/inbox';
       await tester.tap(find.text('History').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('2026-01-01T12:00:00Z'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Review undo'));
+      expect(find.text('1 file moved'), findsOneWidget);
+      await tester.tap(find.text('Put them back'));
       await tester.pumpAndSettle();
       expect(undone, false);
-      expect(find.text('Restore to: /work/inbox/notes.txt'), findsOneWidget);
-      await tester.tap(find.text('Confirm undo'));
+      final dialog = find.byType(AlertDialog);
+      Finder inDialog(String text) =>
+          find.descendant(of: dialog, matching: find.text(text));
+      expect(inDialog('Put 1 file back?'), findsOneWidget);
+      expect(inDialog('notes.txt'), findsOneWidget);
+      expect(inDialog('from Documents/notes.txt'), findsOneWidget);
+      await tester.tap(inDialog('Cancel'));
+      await tester.pumpAndSettle();
+      expect(undone, false);
+      await tester.tap(find.text('Put them back'));
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog('Put them back'));
       await tester.pumpAndSettle();
       expect(undone, true);
-      expect(find.text('1 restored · 0 undo conflicts'), findsOneWidget);
+      expect(find.text('1 file put back'), findsOneWidget);
+      expect(find.text('Put them back'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
     },
   );
   testWidgets('poll failure keeps active job for a safe resume', (
@@ -267,12 +282,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Could not connect to the engine'), findsOneWidget);
+    expect(find.text('FluxSort could not start'), findsOneWidget);
     expect(
       find.text('Engine unavailable. Check local installation.'),
       findsOneWidget,
     );
-    expect(find.text('Retry connection'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
   });
   testWidgets('rules create and persist all ordered fields', (tester) async {
     final api = FakeApi();
@@ -300,10 +315,35 @@ void main() {
     expect(rules.single['pattern'], '.pdf');
     expect(rules.single['kind'], 'extension');
     expect(rules.single['enabled'], true);
-    expect(find.text('1. PDF documents'), findsOneWidget);
+    expect(find.text('PDF documents'), findsOneWidget);
+    expect(
+      find.text('Files ending in .pdf go to Invoices', findRichText: true),
+      findsOneWidget,
+    );
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(objects(c.settings!['rules']).single['enabled'], false);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.textContaining('Saved.'), findsNothing);
+  });
+  testWidgets('a starter rule is only saved after it is confirmed', (
+    tester,
+  ) async {
+    final api = FakeApi();
+    final c = await mount(tester, transport: api);
+    await tester.tap(find.text('Rules').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use').first);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AlertDialog, 'Add rule'), findsOneWidget);
+    expect(api.calls, isEmpty);
+    await tester.tap(find.text('Save rule'));
+    await tester.pumpAndSettle();
+    final rule = objects(c.settings!['rules']).single;
+    expect(rule['pattern'], 'invoice*');
+    expect(rule['kind'], 'filename');
+    expect(rule['id'], isNotEmpty);
+    await tester.pump(const Duration(seconds: 5));
   });
   testWidgets('scan cancellation preserves the previous plan', (tester) async {
     final api = FakeApi()
@@ -355,10 +395,29 @@ void main() {
     tester,
   ) async {
     await mount(tester);
-    expect(find.text('Start with a folder'), findsOneWidget);
+    expect(find.text('Drop a messy folder here'), findsOneWidget);
     expect(find.text('Choose a folder'), findsOneWidget);
     expect(find.textContaining('file-0'), findsNothing);
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('History'), findsOneWidget);
+  });
+  testWidgets('the sidebar shrinks to icons and opens folders', (tester) async {
+    final api = FakeApi();
+    final c = await mount(tester, preview: plan(), transport: api);
+    expect(find.text('FluxSort'), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    // The folder in use leads back to its plan without scanning it again.
+    await tester.tap(find.byTooltip('/work/inbox').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Find a file'), findsOneWidget);
+    expect(c.plan, isNotNull);
+    expect(api.calls, isEmpty);
+    tester.view.physicalSize = const Size(800, 700);
+    await tester.pumpAndSettle();
+    expect(find.text('FluxSort'), findsNothing);
+    expect(find.byTooltip('History'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
   testWidgets('preview virtualizes files and preserves the plan across tabs', (
     tester,
@@ -368,11 +427,11 @@ void main() {
     expect(find.text('file-9999.pdf'), findsNothing);
     await tester.tap(find.text('Settings').first);
     await tester.pumpAndSettle();
-    expect(find.text('Category preset'), findsOneWidget);
+    expect(find.text('When a name is taken'), findsOneWidget);
     await tester.tap(find.text('Organize').first);
     await tester.pumpAndSettle();
     expect(c.plan!['moves'], hasLength(10000));
-    expect(find.text('file-0.pdf'), findsOneWidget);
+    expect(find.text('file-0.pdf'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
   testWidgets('review shows evidence and can leave an item in place', (
@@ -380,38 +439,89 @@ void main() {
   ) async {
     final api = FakeApi();
     final c = await mount(tester, preview: plan(), transport: api);
-    await tester.tap(find.text('Needs review (1)'));
+    // On the flow, this shows only the files that are waiting.
+    await tester.tap(find.text('Your call'));
     await tester.pumpAndSettle();
     expect(find.text('file-1.pdf'), findsNothing);
-    await tester.tap(find.text('file-0.pdf'));
-    await tester.pumpAndSettle();
     expect(find.text('Matched document extension'), findsOneWidget);
+    final details = find.byType(Inspector);
+    await tester.scrollUntilVisible(
+      find.text('What FluxSort looked at'),
+      120,
+      scrollable: find
+          .descendant(of: details, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.tap(find.text('What FluxSort looked at'));
+    await tester.pumpAndSettle();
     expect(
-      find.textContaining(
-        'Exact destination: /work/inbox/Documents/file-0.pdf',
-      ),
+      find.textContaining('/work/inbox/file-0.pdf', findRichText: true),
       findsOneWidget,
     );
-    expect(find.textContaining('signature: PDF'), findsOneWidget);
-    await tester.tap(find.text('Leave in place'));
+    expect(
+      find.textContaining('Signature\nPDF', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Leave it here'));
     await tester.pumpAndSettle();
     expect(c.plan!['revision'], 2);
     expect(api.calls.single.body!['revision'], 1);
-    expect(find.text('No files need review in this view.'), findsOneWidget);
+    expect(find.text('Needs your call'), findsNothing);
+    // With nothing left to decide, the whole plan is back.
+    expect(find.text('file-1.pdf'), findsOneWidget);
+  });
+  testWidgets('a file can be dragged onto a folder in the flow', (
+    tester,
+  ) async {
+    final api = FakeApi();
+    await mount(tester, preview: plan(), transport: api);
+    final folder = find.descendant(
+      of: find.byType(FlowField),
+      matching: find.text('Documents'),
+    );
+    await tester.timedDragFrom(
+      tester.getCenter(find.text('file-0.pdf').first),
+      tester.getCenter(folder) -
+          tester.getCenter(find.text('file-0.pdf').first),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    final change = (api.calls.single.body!['changes'] as List).single as Map;
+    expect(change['id'], 'file-0');
+    expect(change['action'], 'move');
+    expect(change['category'], 'Documents');
+  });
+  testWidgets('the keyboard moves through files and leaves one out', (
+    tester,
+  ) async {
+    final api = FakeApi();
+    await mount(tester, preview: plan(), transport: api);
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'file-1');
+    await tester.pumpAndSettle();
+    expect(find.text('file-0.pdf'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('file-0.pdf'), findsWidgets);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    final change = (api.calls.single.body!['changes'] as List).single as Map;
+    expect(change['id'], 'file-1');
+    expect(change['action'], 'skip');
   });
   testWidgets('review-only plan disables apply', (tester) async {
     final api = FakeApi();
     await mount(tester, preview: plan(count: 1), transport: api);
     expect(
       tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Apply plan'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Move files'))
           .onPressed,
       isNull,
     );
     expect(
-      find.textContaining(
-        '1 files will stay untouched (1 need review, 0 skipped)',
-      ),
+      find.text('1 needs your call. It stays where it is.'),
       findsOneWidget,
     );
     expect(api.calls, isEmpty);
@@ -444,25 +554,26 @@ void main() {
         throw StateError('Unexpected request $method $path');
       };
     final c = await mount(tester, preview: preview, transport: api);
-    const untouched = '2 files will stay untouched (1 need review, 1 skipped)';
+    const untouched =
+        '1 needs your call, 1 staying put. They stay where they are.';
     expect(find.textContaining(untouched), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'file-1');
     await tester.pumpAndSettle();
     expect(find.text('file-0.pdf'), findsNothing);
-    expect(find.text('file-1.pdf'), findsOneWidget);
-    await tester.tap(find.text('Apply plan'));
+    expect(find.text('file-1.pdf'), findsWidgets);
+    await tester.tap(find.text('Move 1 file'));
     await tester.pumpAndSettle();
-    expect(find.text('Apply this plan?'), findsOneWidget);
-    expect(find.textContaining('Move 1 files under:'), findsOneWidget);
+    expect(find.text('Move 1 file?'), findsOneWidget);
+    expect(find.textContaining('Inside /work/inbox'), findsOneWidget);
     expect(find.textContaining(untouched), findsNWidgets(2));
     expect(api.calls, isEmpty);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(api.calls, isEmpty);
     expect(preview['moves'], originalMoves);
-    await tester.tap(find.text('Apply plan'));
+    await tester.tap(find.text('Move 1 file'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Approve and apply'));
+    await tester.tap(find.text('Move files'));
     await tester.pumpAndSettle();
     expect(api.calls.single.method, 'POST');
     expect(api.calls.single.path, '/plans/plan-1/execute');
@@ -476,12 +587,95 @@ void main() {
     expect(c.plan, isNull);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('a folder with nothing to sort offers the next step', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      preview: {
+        ...plan(),
+        'moves': <Json>[],
+        'summary': {
+          'total': 0,
+          'move': 0,
+          'skip': 0,
+          'review': 0,
+          'conflicts': 0,
+        },
+      },
+    );
+    expect(find.text('Nothing to sort in inbox'), findsOneWidget);
+    expect(find.text('Choose another folder'), findsOneWidget);
+  });
+  testWidgets('a move can be stopped and reports what it did not reach', (
+    tester,
+  ) async {
+    final api = FakeApi()
+      ..handler = (method, path, body) async => {
+        'id': 'job-1',
+        'kind': 'apply',
+        'status': 'running',
+        'current': 1,
+        'total': 3,
+      };
+    final c = await mount(tester, preview: plan(count: 4), transport: api);
+    final operation = c.execute();
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Moving 1 of 3 files'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    expect(api.calls.map((e) => e.path), contains('/jobs/job-1/cancel'));
+    expect(find.text('Stopping…'), findsOneWidget);
+    Json move(int i, String status) => {
+      'source': '/work/inbox/file-$i.pdf',
+      'destination': '/work/inbox/Documents/file-$i.pdf',
+      'category': 'Documents',
+      'status': status,
+      if (status == 'cancelled') 'error': 'Cancelled before move',
+    };
+    api.handler = (method, path, body) async => {
+      'id': 'job-1',
+      'kind': 'apply',
+      'status': 'completed',
+      'result': {
+        ...completedBatch(),
+        'status': 'cancelled',
+        'undo_status': 'not_started',
+        'moves': [
+          move(1, 'completed'),
+          move(2, 'cancelled'),
+          move(3, 'cancelled'),
+        ],
+      },
+    };
+    await tester.pump(const Duration(seconds: 2));
+    await operation;
+    await tester.pumpAndSettle();
+    expect(find.text('1 file moved'), findsOneWidget);
+    expect(find.textContaining('2 files stayed'), findsOneWidget);
+    expect(find.text('Needs attention'), findsNothing);
+    expect(find.text('Put them back'), findsOneWidget);
+  });
+  test('batches from older versions and interrupted ones can be undone', () {
+    Json batch(String status) => {
+      ...completedBatch(),
+      'successful_moves': 0,
+      'undo_status': 'not_started',
+      'moves': [
+        {'status': status},
+      ],
+    };
+    expect(canUndo(batch('legacy')), isTrue);
+    expect(headline(batch('legacy')), '1 file moved');
+    expect(canUndo(batch('recovery_conflict')), isTrue);
+    expect(canUndo(batch('failed')), isFalse);
+  });
   for (final theme in ['light', 'dark']) {
     testWidgets('$theme theme adapts below 700 pixels', (tester) async {
       await mount(tester, theme: theme, size: const Size(600, 850));
       expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.byType(NavigationRail), findsNothing);
-      final context = tester.element(find.text('Start with a folder'));
+      final context = tester.element(find.text('Drop a messy folder here'));
       expect(
         Theme.of(context).brightness,
         theme == 'dark' ? Brightness.dark : Brightness.light,
@@ -498,7 +692,7 @@ void main() {
     await mount(tester, preview: plan(), size: const Size(600, 950));
     await tester.tap(find.text('file-0.pdf'));
     await tester.pumpAndSettle();
-    expect(find.text('Accept category'), findsOneWidget);
+    expect(find.text('Use Documents'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   test(

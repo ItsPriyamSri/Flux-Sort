@@ -1,7 +1,10 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/api.dart';
 import '../core/controller.dart';
+import '../ui/text.dart';
+import '../ui/theme.dart';
 import 'common.dart';
 
 class RulesPage extends StatelessWidget {
@@ -40,149 +43,255 @@ class RulesPage extends StatelessWidget {
       save(rules);
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        PageHeading(
-          'Rules',
-          'Ordered overrides for your next scan.',
-          action: FilledButton.icon(
-            onPressed: c.canEdit ? () => edit(context) : null,
-            icon: const Icon(Icons.add),
-            label: const Text('Add rule'),
-          ),
-        ),
-        const Text('Rules run in order. Move a rule up to give it priority.'),
-        const SizedBox(height: 16),
-        Expanded(
-          child: rules.isEmpty
-              ? const Center(
-                  child: Text(
-                    'No custom rules. Built-in classification is still active.',
-                  ),
-                )
-              : ReorderableListView.builder(
-                  buildDefaultDragHandles: false,
-                  itemCount: rules.length,
-                  onReorder: reorder,
-                  itemBuilder: (context, index) {
-                    final rule = rules[index];
-                    return Card(
-                      key: ValueKey(rule['id']),
-                      elevation: 0,
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                if (c.canEdit)
-                                  ReorderableDragStartListener(
-                                    index: index,
-                                    child: const Tooltip(
-                                      message: 'Drag to reorder',
-                                      child: Padding(
-                                        padding: EdgeInsets.all(8),
-                                        child: Icon(Icons.drag_indicator),
-                                      ),
-                                    ),
-                                  ),
-                                Expanded(
-                                  child: Text(
-                                    '${index + 1}. ${rule['name']}',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.titleMedium,
-                                  ),
-                                ),
-                                Semantics(
-                                  label: 'Enable ${rule['name']}',
-                                  child: Switch(
-                                    value: rule['enabled'] == true,
-                                    onChanged: c.canEdit
-                                        ? (value) {
-                                            rules[index] = {
-                                              ...rule,
-                                              'enabled': value,
-                                            };
-                                            save(rules);
-                                          }
-                                        : null,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              child: Text(
-                                '${rule['kind']}: ${rule['pattern']} → ${rule['category']}',
-                              ),
-                            ),
-                            Wrap(
-                              spacing: 4,
-                              children: [
-                                TextButton.icon(
-                                  onPressed: c.canEdit
-                                      ? () => edit(context, rule)
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.edit_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Edit'),
-                                ),
-                                IconButton(
-                                  tooltip: 'Move ${rule['name']} up',
-                                  onPressed: c.canEdit && index > 0
-                                      ? () => reorder(index, index - 1)
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.arrow_upward,
-                                    size: 18,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Move ${rule['name']} down',
-                                  onPressed:
-                                      c.canEdit && index < rules.length - 1
-                                      ? () => reorder(index, index + 2)
-                                      : null,
-                                  icon: const Icon(
-                                    Icons.arrow_downward,
-                                    size: 18,
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: c.canEdit
-                                      ? () async {
-                                          if (await confirm(
-                                            context,
-                                            title: 'Remove rule?',
-                                            body:
-                                                'Remove “${rule['name']}”? Existing previews will not change.',
-                                            action: 'Remove',
-                                          )) {
-                                            rules.removeAt(index);
-                                            save(rules);
-                                          }
-                                        }
-                                      : null,
-                                  child: const Text('Remove'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
+    return PageList(
+      title: 'Rules',
+      detail: rules.isEmpty
+          ? 'FluxSort already knows common file types. Add a rule when you want something more specific.'
+          : 'The first rule that fits a file decides where it goes.',
+      actions: [
+        FilledButton.icon(
+          onPressed: c.canEdit ? () => edit(context) : null,
+          icon: const Icon(LucideIcons.plus),
+          label: const Text('Add rule'),
         ),
       ],
+      children: [
+        if (rules.isEmpty)
+          _Starters(enabled: c.canEdit, onPick: (rule) => edit(context, rule))
+        else
+          Panel(
+            children: [
+              ReorderableListView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                buildDefaultDragHandles: false,
+                itemCount: rules.length,
+                onReorder: reorder,
+                proxyDecorator: (child, _, _) => Material(
+                  color: Flux.of(context).raised,
+                  borderRadius: rounded,
+                  child: child,
+                ),
+                itemBuilder: (context, index) {
+                  final rule = rules[index];
+                  return _RuleRow(
+                    key: ValueKey(rule['id']),
+                    rule: rule,
+                    index: index,
+                    last: index == rules.length - 1,
+                    enabled: c.canEdit,
+                    onToggle: (value) {
+                      rules[index] = {...rule, 'enabled': value};
+                      save(rules);
+                    },
+                    onEdit: () => edit(context, rule),
+                    onUp: () => reorder(index, index - 1),
+                    onDown: () => reorder(index, index + 2),
+                    onRemove: () async {
+                      if (await confirm(
+                        context,
+                        title: 'Remove this rule?',
+                        body:
+                            '“${shown(rule['name'])}” will no longer apply to new scans. Files it already sorted stay where they are.',
+                        action: 'Remove rule',
+                      )) {
+                        rules.removeAt(index);
+                        save(rules);
+                      }
+                    },
+                  );
+                },
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// Nothing here yet, so show what a rule is by offering a few.
+class _Starters extends StatelessWidget {
+  const _Starters({required this.enabled, required this.onPick});
+  final bool enabled;
+  final ValueChanged<Json> onPick;
+  static const examples = <Json>[
+    {
+      'name': 'Invoices',
+      'kind': 'filename',
+      'pattern': 'invoice*',
+      'category': 'Invoices',
+    },
+    {
+      'name': 'Screenshots',
+      'kind': 'filename',
+      'pattern': 'screenshot*',
+      'category': 'Screenshots',
+    },
+    {
+      'name': 'Installers',
+      'kind': 'extension',
+      'pattern': '.exe',
+      'category': 'Installers',
+    },
+  ];
+  @override
+  Widget build(BuildContext context) {
+    final flux = Flux.of(context);
+    return Panel(
+      title: 'Ideas to start from',
+      children: [
+        for (final rule in examples)
+          Row(
+            children: [
+              Square(flux.category('${rule['category']}'), filled: false),
+              const SizedBox(width: 14),
+              Expanded(child: _Sentence(rule)),
+              const SizedBox(width: 12),
+              Semantics(
+                label: '${rule['name']}',
+                child: OutlinedButton(
+                  onPressed: enabled ? () => onPick(rule) : null,
+                  child: const Text('Use'),
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// A rule read aloud: what it looks for and where those files go.
+class _Sentence extends StatelessWidget {
+  const _Sentence(this.rule, {this.on = true});
+  final Json rule;
+  final bool on;
+  @override
+  Widget build(BuildContext context) {
+    final flux = Flux.of(context);
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: switch (rule['kind']) {
+              'extension' => 'Files ending in ',
+              'filename' => 'Files named ',
+              _ => 'Files with the signature ',
+            },
+          ),
+          TextSpan(
+            text: shown(rule['pattern']),
+            style: Type.strong(on ? flux.text : flux.faint),
+          ),
+          const TextSpan(text: ' go to '),
+          TextSpan(
+            text: shown(rule['category']),
+            style: Type.strong(
+              on ? flux.category('${rule['category']}') : flux.faint,
+            ),
+          ),
+        ],
+      ),
+      style: Type.body(on ? flux.muted : flux.faint),
+    );
+  }
+}
+
+class _RuleRow extends StatelessWidget {
+  const _RuleRow({
+    super.key,
+    required this.rule,
+    required this.index,
+    required this.last,
+    required this.enabled,
+    required this.onToggle,
+    required this.onEdit,
+    required this.onUp,
+    required this.onDown,
+    required this.onRemove,
+  });
+  final Json rule;
+  final int index;
+  final bool last, enabled;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onEdit, onUp, onDown, onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final flux = Flux.of(context);
+    final name = shown(rule['name']);
+    final on = rule['enabled'] == true;
+    return Container(
+      decoration: BoxDecoration(
+        border: index == 0 ? null : Border(top: BorderSide(color: flux.line)),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          ReorderableDragStartListener(
+            index: index,
+            enabled: enabled,
+            child: Tooltip(
+              message: 'Drag to reorder',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 8, 12, 8),
+                  child: Icon(LucideIcons.gripVertical, color: flux.faint),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(name, style: Type.strong(on ? flux.text : flux.faint)),
+                const SizedBox(height: 2),
+                _Sentence(rule, on: on),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Semantics(
+            label: 'Use $name',
+            child: Switch(value: on, onChanged: enabled ? onToggle : null),
+          ),
+          const SizedBox(width: 4),
+          MenuAnchor(
+            alignmentOffset: const Offset(-120, 4),
+            builder: (_, menu, _) => IconButton(
+              tooltip: 'More for $name',
+              onPressed: enabled
+                  ? () => menu.isOpen ? menu.close() : menu.open()
+                  : null,
+              icon: const Icon(LucideIcons.ellipsis),
+            ),
+            menuChildren: [
+              MenuItemButton(
+                leadingIcon: const Icon(LucideIcons.pencil),
+                onPressed: onEdit,
+                child: const Text('Edit'),
+              ),
+              MenuItemButton(
+                leadingIcon: const Icon(LucideIcons.arrowUp),
+                onPressed: index > 0 ? onUp : null,
+                child: const Text('Move up'),
+              ),
+              MenuItemButton(
+                leadingIcon: const Icon(LucideIcons.arrowDown),
+                onPressed: last ? null : onDown,
+                child: const Text('Move down'),
+              ),
+              MenuItemButton(
+                leadingIcon: const Icon(LucideIcons.trash2),
+                onPressed: onRemove,
+                child: const Text('Remove'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -214,7 +323,7 @@ class _RuleEditorState extends State<RuleEditor> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.rule == null ? 'Add rule' : 'Edit rule'),
+    title: Text(widget.rule?['id'] == null ? 'Add rule' : 'Edit rule'),
     content: SizedBox(
       width: 440,
       child: SingleChildScrollView(
@@ -222,7 +331,9 @@ class _RuleEditorState extends State<RuleEditor> {
           key: form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const SizedBox(height: 8), // Room for the floating label.
               TextFormField(
                 controller: name,
                 autofocus: true,
@@ -230,21 +341,16 @@ class _RuleEditorState extends State<RuleEditor> {
                 validator: requiredValue,
               ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: kind,
-                decoration: const InputDecoration(labelText: 'Match using'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'extension',
-                    child: Text('Extension'),
-                  ),
-                  DropdownMenuItem(value: 'filename', child: Text('Filename')),
-                  DropdownMenuItem(
-                    value: 'signature',
-                    child: Text('Signature'),
-                  ),
+              SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: 'extension', label: Text('Extension')),
+                  ButtonSegment(value: 'filename', label: Text('File name')),
+                  ButtonSegment(value: 'signature', label: Text('Signature')),
                 ],
-                onChanged: (value) => setState(() => kind = value!),
+                selected: {kind},
+                onSelectionChanged: (value) =>
+                    setState(() => kind = value.single),
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -252,10 +358,10 @@ class _RuleEditorState extends State<RuleEditor> {
                 decoration: InputDecoration(
                   labelText: 'Pattern',
                   helperText: kind == 'extension'
-                      ? 'Example: .pdf'
+                      ? 'For example .pdf'
                       : kind == 'filename'
-                      ? 'Filename pattern, for example invoice*'
-                      : 'Signature identifier recognized by the engine',
+                      ? 'For example invoice*, where * stands for anything'
+                      : 'A format name found inside the file, for example PDF',
                 ),
                 validator: requiredValue,
               ),
@@ -266,7 +372,7 @@ class _RuleEditorState extends State<RuleEditor> {
                 decoration: const InputDecoration(
                   labelText: 'Destination folder',
                   helperText:
-                      'Use a category or a custom name, such as Invoices.',
+                      'An existing folder or a new one, such as Invoices.',
                   helperMaxLines: 2,
                 ),
                 onChanged: (value) => category = value.trim(),

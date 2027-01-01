@@ -38,8 +38,10 @@ The browser uses a developer-only path dialog. Native picker/drop, application l
 ## Modules
 
 - `lib/core/`: authenticated transport, sidecar ownership, workflow state.
-- `lib/features/`: Organize, History, Rules, Settings, shared dialogs.
-- `lib/main.dart`: adaptive navigation, theme, startup and exit handling.
+- `lib/core/local*.dart`: image previews and the usual folders, which the browser preview does without.
+- `lib/features/`: Organize and its file inspector, History, Rules, Settings, the sidebar, shared page layout and dialogs.
+- `lib/ui/`: colors, type, text formatting, and the flow drawing. The font is Mona Sans, under the license in `assets/fonts/OFL.txt`.
+- `lib/main.dart`: window layout, startup and exit handling.
 - `test/`: transport, widget, state, and real-engine integration tests.
 
 macOS targets direct distribution without App Sandbox; see the repository README before packaging or changing entitlements.

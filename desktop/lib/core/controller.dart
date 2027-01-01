@@ -35,6 +35,22 @@ class WorkspaceController extends ChangeNotifier {
       pendingUndo != null ||
       job?['status'] == 'running';
   bool get canEdit => !busy && !unresolved;
+  bool get running => job?['status'] == 'running';
+  Object? _cancelled;
+
+  /// The running job has been asked to stop and is finishing its current file.
+  bool get cancelling => running && job!['id'] == _cancelled;
+  bool get scanning => running && job?['kind'] == 'scan';
+
+  /// How much of the running job is done, or null when that is not known.
+  double? get fraction {
+    final total = job?['total'] as num? ?? 0;
+    if (!running || total <= 0) return null;
+    return ((job?['current'] as num? ?? 0) / total).clamp(0, 1).toDouble();
+  }
+
+  /// The plan has choices in it that a new scan would throw away.
+  bool get edited => (plan?['revision'] as num? ?? 1) > 1;
   bool get connected => settings != null;
   String get theme => settings?['theme'] as String? ?? 'system';
   List<String> get categories =>
@@ -92,8 +108,12 @@ class WorkspaceController extends ChangeNotifier {
       );
     }
     final body = Map<String, dynamic>.from(next)..remove('categories');
+    final before = settings;
     settings = await _api!.request('PUT', '/settings', body);
-    notice = 'Settings saved. Changes apply to the next scan.';
+    // A new theme is its own confirmation; scan defaults are not visible yet.
+    if (before?['theme'] == settings!['theme']) {
+      notice = 'Saved. This applies to your next scan.';
+    }
   });
   Future<void> scan(String directory) => _guard(() async {
     if (unresolved) {
@@ -150,16 +170,23 @@ class WorkspaceController extends ChangeNotifier {
     await _poll();
   });
   Future<void> cancel() async {
-    if (job == null || job!['kind'] != 'scan' || job!['status'] != 'running') {
-      return;
-    }
+    if (!running || cancelling || job!['kind'] == 'undo') return;
+    final scan = scanning;
+    _cancelled = job!['id'];
+    _emit();
     try {
       // Polling remains the single owner of the job state.
       await _api!.request('POST', '/jobs/${job!['id']}/cancel');
-      notice = 'Cancellation requested…';
+      if (scan) notice = 'Stopping the scan…';
     } catch (e) {
-      error = 'Could not cancel: $e';
+      _cancelled = null;
+      error = 'Could not stop: $e';
     }
+    _emit();
+  }
+
+  void dismissError() {
+    error = null;
     _emit();
   }
 
@@ -187,14 +214,15 @@ class WorkspaceController extends ChangeNotifier {
       );
     }
     if (status == 'cancelled') {
-      notice = 'Scan cancelled. Your previous plan is unchanged.';
+      notice = plan == null
+          ? 'Scan cancelled. Nothing was moved.'
+          : 'Scan cancelled. Your previous plan is unchanged.';
       return;
     }
     if (status == 'completed') {
       final payload = Map<String, dynamic>.from(job!['result'] as Map);
       if (job!['kind'] == 'scan') {
         plan = payload;
-        notice = 'Scan complete. Review the plan before applying.';
       } else {
         result = payload;
         if (job!['kind'] == 'undo') {
@@ -202,11 +230,16 @@ class WorkspaceController extends ChangeNotifier {
               .map((batch) => batch['id'] == payload['id'] ? payload : batch)
               .toList();
         }
+        if (job!['kind'] != 'undo' && payload['root'] == root) {
+          batches = [
+            payload,
+            ...batches.where((b) => b['id'] != payload['id']),
+          ];
+        }
         if (pendingApply != null) plan = null;
         if (pendingUndo != null) _keys.remove('undo:$pendingUndo');
         pendingApply = null;
         pendingUndo = null;
-        notice = 'Operation complete. Review the results below.';
       }
     }
   }

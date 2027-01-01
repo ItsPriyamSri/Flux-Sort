@@ -497,22 +497,25 @@ class OperationStore:
             data["batches"].append(batch)
             self.save(root_fd, data)
             for index, move in enumerate(requested):
-                if move["status"] == "pending":
-                    if cancel_event is not None and cancel_event.is_set():
-                        move.update(status="cancelled", error="Cancelled before move")
-                    else:
-                        try:
-                            self.transfer(root_fd, data, move)
-                        except JournalError:
-                            raise
-                        except (OSError, ValueError) as exc:
-                            if move["status"] in {"link_intent", "unlink_intent"}:
-                                self.recover_move(root_fd, move)
-                            else:
-                                move["status"] = "failed"
-                            move["error"] = str(exc)
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                if move["status"] == "pending" and cancelled:
+                    # Nothing on disk changes, and recovery also reads pending
+                    # as cancelled, so the save after the loop covers them all.
+                    move.update(status="cancelled", error="Cancelled before move")
+                elif move["status"] == "pending":
+                    try:
+                        self.transfer(root_fd, data, move)
+                    except JournalError:
+                        raise
+                    except (OSError, ValueError) as exc:
+                        if move["status"] in {"link_intent", "unlink_intent"}:
+                            self.recover_move(root_fd, move)
+                        else:
+                            move["status"] = "failed"
+                        move["error"] = str(exc)
                     self.save(root_fd, data)
-                self.summarize(batch)
+                if not cancelled:
+                    self.summarize(batch)
                 if progress_callback is not None:
                     # Match the scanner's (current, total) callback convention.
                     # A broken observer cannot leave a safe batch half-applied.

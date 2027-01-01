@@ -5,71 +5,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/controller.dart';
+import 'core/local.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'features/common.dart';
 import 'features/history.dart';
 import 'features/organize.dart';
 import 'features/rules.dart';
 import 'features/settings.dart';
+import 'features/sidebar.dart';
+import 'ui/flow.dart';
+import 'ui/theme.dart';
 
 SemanticsHandle? _browserSemantics;
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   if (kIsWeb) _browserSemantics ??= SemanticsBinding.instance.ensureSemantics();
   runApp(const ProviderScope(child: FluxSortApp()));
-}
-
-ThemeData workspaceTheme(Brightness brightness) {
-  final dark = brightness == Brightness.dark;
-  final scheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xFF2864D7),
-    brightness: brightness,
-    primary: dark ? const Color(0xFFAEC8FF) : const Color(0xFF245EC7),
-    surface: dark ? const Color(0xFF151719) : const Color(0xFFFAFBFC),
-    surfaceContainerLowest: dark ? const Color(0xFF101214) : Colors.white,
-    surfaceContainerLow: dark
-        ? const Color(0xFF1B1D20)
-        : const Color(0xFFF4F5F7),
-    surfaceContainer: dark ? const Color(0xFF202327) : const Color(0xFFF0F2F5),
-    surfaceContainerHigh: dark
-        ? const Color(0xFF282B30)
-        : const Color(0xFFE9ECF0),
-    surfaceContainerHighest: dark
-        ? const Color(0xFF30343A)
-        : const Color(0xFFE1E5EA),
-    secondaryContainer: dark
-        ? const Color(0xFF283A56)
-        : const Color(0xFFE5EDFC),
-    onSecondaryContainer: dark
-        ? const Color(0xFFC1D6FF)
-        : const Color(0xFF163B76),
-    primaryContainer: dark ? const Color(0xFF25416A) : const Color(0xFFDCE8FC),
-    outlineVariant: dark ? const Color(0xFF3B4047) : const Color(0xFFDCE0E6),
-  );
-  return ThemeData(
-    useMaterial3: true,
-    fontFamily: switch (defaultTargetPlatform) {
-      TargetPlatform.windows => 'Segoe UI',
-      TargetPlatform.macOS || TargetPlatform.iOS => '.SF UI Text',
-      TargetPlatform.linux => 'sans-serif',
-      _ => null,
-    },
-    colorScheme: scheme,
-    scaffoldBackgroundColor: scheme.surface,
-    appBarTheme: AppBarTheme(
-      backgroundColor: scheme.surface,
-      surfaceTintColor: Colors.transparent,
-      centerTitle: false,
-    ),
-    inputDecorationTheme: InputDecorationTheme(
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-    ),
-    cardTheme: CardThemeData(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-    ),
-    dividerTheme: DividerThemeData(color: scheme.outlineVariant, thickness: 1),
-    visualDensity: VisualDensity.standard,
-  );
 }
 
 class FluxSortApp extends ConsumerWidget {
@@ -104,13 +55,16 @@ class Workspace extends StatefulWidget {
 
 class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   int tab = 0;
+
+  /// The usual places, then any other folder opened since.
+  final folders = homeFolders();
   WorkspaceController get c => widget.controller;
   static const labels = ['Organize', 'History', 'Rules', 'Settings'];
   static const icons = [
-    Icons.folder_open_outlined,
-    Icons.history,
-    Icons.rule,
-    Icons.tune,
+    LucideIcons.folderInput,
+    LucideIcons.history,
+    LucideIcons.route,
+    LucideIcons.slidersHorizontal,
   ];
   @override
   void initState() {
@@ -151,33 +105,26 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
+  /// Shows a folder on the page you are on, if that page is about one.
+  Future<void> openFolder([String? directory]) async {
+    final chosen = directory ?? await pickFolder(context);
+    if (chosen == null || !mounted) return;
+    if (tab == 1) {
+      await c.loadHistory(chosen);
+      return;
+    }
+    select(0);
+    // Going back to the plan on screen must not throw it away.
+    if (chosen == directory && c.plan?['root'] == chosen) return;
+    await scanFolder(context, c, chosen);
+  }
+
   @override
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < 700;
+    if (!c.connected) return Scaffold(body: startup(context));
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'FluxSort',
-          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
-        ),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(
-            height: 1,
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 20),
-            child: Text(
-              kIsWeb ? 'Developer preview' : 'Local workspace',
-              style: Theme.of(context).textTheme.labelMedium,
-            ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: narrow && c.connected
+      bottomNavigationBar: narrow
           ? NavigationBar(
               selectedIndex: tab,
               onDestinationSelected: select,
@@ -190,164 +137,178 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               ),
             )
           : null,
-      body: !c.connected
-          ? startup(context)
-          : Row(
+      backgroundColor: Flux.of(context).panel,
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!narrow) ...[sidebar(), const VerticalDivider(width: 1)],
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (!narrow) ...[
-                  NavigationRail(
-                    extended: MediaQuery.sizeOf(context).width >= 1050,
-                    minExtendedWidth: 190,
-                    selectedIndex: tab,
-                    onDestinationSelected: select,
-                    labelType: MediaQuery.sizeOf(context).width >= 1050
-                        ? NavigationRailLabelType.none
-                        : NavigationRailLabelType.all,
-                    destinations: List.generate(
-                      4,
-                      (i) => NavigationRailDestination(
-                        icon: Icon(icons[i]),
-                        label: Text(labels[i]),
-                      ),
-                    ),
+                if (c.error != null)
+                  ErrorBanner(
+                    c.error!,
+                    action: !c.busy && c.running
+                        ? TextButton(
+                            onPressed: c.resume,
+                            child: const Text('Resume'),
+                          )
+                        : c.canEdit && c.plan != null
+                        ? TextButton(
+                            onPressed: c.refreshPlan,
+                            child: const Text('Reload plan'),
+                          )
+                        : null,
+                    onDismiss: c.dismissError,
                   ),
-                  const VerticalDivider(width: 1),
-                ],
                 Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.all(narrow ? 16 : 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (c.error != null)
-                          statusMessage(context, c.error!, error: true),
-                        if (c.notice != null && c.error == null)
-                          statusMessage(context, c.notice!),
-                        if (c.busy || c.job?['status'] == 'running')
-                          progress(context),
-                        Expanded(
-                          child: IndexedStack(
-                            index: tab,
-                            children: [
-                              OrganizePage(c),
-                              HistoryPage(c),
-                              RulesPage(c),
-                              SettingsPage(c),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      IndexedStack(
+                        index: tab,
+                        sizing: StackFit.expand,
+                        children: [
+                          for (final (index, page) in [
+                            OrganizePage(c),
+                            HistoryPage(c),
+                            RulesPage(c),
+                            SettingsPage(c),
+                          ].indexed)
+                            // Hidden pages must not hold the keyboard focus.
+                            ExcludeFocus(excluding: index != tab, child: page),
+                        ],
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: _Notice(c.error == null ? c.notice : null),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-    );
-  }
-
-  Widget startup(BuildContext context) => Center(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 560),
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              c.error == null ? Icons.folder_open_outlined : Icons.link_off,
-              size: 40,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-            const SizedBox(height: 20),
-            Text(
-              c.error == null
-                  ? 'Starting your local workspace'
-                  : 'Could not connect to the engine',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 16),
-            if (c.error != null)
-              SelectableText(c.error!, textAlign: TextAlign.center),
-            const SizedBox(height: 20),
-            if (c.busy)
-              const CircularProgressIndicator()
-            else
-              FilledButton.icon(
-                onPressed: c.reconnect,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry connection'),
-              ),
-          ],
-        ),
-      ),
-    ),
-  );
-  Widget statusMessage(
-    BuildContext context,
-    String text, {
-    bool error = false,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: Semantics(
-      liveRegion: true,
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: error
-              ? Theme.of(context).colorScheme.errorContainer
-              : Theme.of(context).colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(error ? Icons.error_outline : Icons.info_outline, size: 20),
-            const SizedBox(width: 10),
-            Expanded(child: Text(text)),
-          ],
-        ),
-      ),
-    ),
-  );
-  Widget progress(BuildContext context) {
-    final job = c.job;
-    final running = job?['status'] == 'running';
-    final total = job?['total'] as num? ?? 0;
-    final current = job?['current'] as num? ?? 0;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  running
-                      ? '${job?['kind']}: ${job?['message'] ?? ''}${total > 0 ? ' ($current / $total)' : ''}'
-                      : 'Working…',
-                ),
-              ),
-              if (running && job?['kind'] == 'scan')
-                TextButton(
-                  onPressed: c.cancel,
-                  child: const Text('Cancel scan'),
-                ),
-              if (running && !c.busy)
-                FilledButton.tonal(
-                  onPressed: c.resume,
-                  child: const Text('Resume progress'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          LinearProgressIndicator(
-            value: running && total > 0 ? (current / total).clamp(0, 1) : null,
-            semanticsLabel: 'Operation progress',
           ),
         ],
       ),
+    );
+  }
+
+  Widget sidebar() {
+    final folder = '${(tab == 0 ? (c.plan?['root']) : null) ?? c.root ?? ''}';
+    if (folder.isNotEmpty && !folders.contains(folder)) folders.add(folder);
+    return Sidebar(
+      pages: [for (final (i, label) in labels.indexed) (label, icons[i])],
+      page: tab,
+      onPage: select,
+      folders: folders,
+      folder: folder,
+      onFolder: c.canEdit ? openFolder : null,
+      onChoose: c.canEdit ? openFolder : null,
+    );
+  }
+
+  Widget startup(BuildContext context) {
+    final flux = Flux.of(context);
+    final failed = c.error != null;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 260,
+                height: 110,
+                child: FlowArt(neutral: failed),
+              ),
+              const SizedBox(height: 32),
+              Semantics(
+                header: true,
+                liveRegion: true,
+                child: Text(
+                  failed ? 'FluxSort could not start' : 'Starting FluxSort',
+                  textAlign: TextAlign.center,
+                  style: Type.display(flux.text),
+                ),
+              ),
+              if (failed) ...[
+                const SizedBox(height: 10),
+                SelectableText(
+                  c.error!,
+                  textAlign: TextAlign.center,
+                  style: Type.body(flux.muted),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: c.busy ? null : c.reconnect,
+                  child: const Text('Try again'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A short confirmation that leaves by itself. Errors never use this.
+class _Notice extends StatefulWidget {
+  const _Notice(this.text);
+  final String? text;
+  @override
+  State<_Notice> createState() => _NoticeState();
+}
+
+class _NoticeState extends State<_Notice> {
+  Timer? timer;
+  bool visible = false;
+
+  @override
+  void didUpdateWidget(_Notice old) {
+    super.didUpdateWidget(old);
+    if (old.text == widget.text) return;
+    timer?.cancel();
+    visible = widget.text != null;
+    if (visible) {
+      timer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => visible = false);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final flux = Flux.of(context);
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 160),
+      child: !visible || widget.text == null
+          ? const SizedBox()
+          : Semantics(
+              liveRegion: true,
+              child: Container(
+                margin: const EdgeInsets.all(20),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: flux.text,
+                  borderRadius: rounded,
+                ),
+                child: Text(widget.text!, style: Type.body(flux.ground)),
+              ),
+            ),
     );
   }
 }

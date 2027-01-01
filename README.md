@@ -17,19 +17,19 @@ Everything runs on your own computer. There's no account to create, no cloud to 
 
 ## Screenshots
 
-These are the real Flutter interface, captured in the browser developer preview with throwaway demo files. Native window chrome and the folder picker look different per platform, but the workflow is the same.
+These are the real Flutter interface, running on Linux with throwaway demo files. Window borders and the folder picker look different per platform, but the workflow is the same.
 
 ### Preview before anything moves
 
-Review exact destinations and how many files are ready to move. Files that need a second look stay untouched when you apply the ready ones.
+Each ribbon is a file, pouring from the folder as it is now into the folders it would be sorted into. Click a folder to see only its files, or drag a file onto one to send it there. Files that need a second look stay untouched when you move the rest.
 
-![FluxSort dark-theme preview showing proposed destinations, three files ready to move, and two files needing review](docs/screenshots/preview.png)
+![FluxSort with a Downloads folder open: colored ribbons show 20 files going into six folders, above a list of the files and a panel for the selected one](docs/screenshots/preview.png)
 
 ### Understand uncertain files
 
-Expand a file to see its classification evidence. Here a `.jpg` extension conflicts with a PDF signature, so the file waits for review instead of moving automatically.
+Select a file to see why it was sorted the way it was. Here a `.jpg` extension conflicts with a PDF signature, so the file waits for review instead of moving automatically.
 
-![FluxSort expanded review showing a JPG extension conflicting with a PDF signature, its confidence, and classification evidence](docs/screenshots/review.png)
+![A file marked Unsure because its JPG extension conflicts with a PDF header, with buttons to choose a folder or leave it in place](docs/screenshots/review.png)
 
 ## How it works
 

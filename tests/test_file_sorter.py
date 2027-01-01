@@ -672,3 +672,23 @@ def test_cli_relative_root_and_scanner_paths(tmp_path, monkeypatch):
     result = FileSorter(Path("input")).sort_files(scanned, False)
     assert result.successful_moves == 1
     assert (root / "Documents/a.txt").exists()
+
+
+def test_cancelling_a_large_batch_writes_the_journal_once(tmp_path, monkeypatch):
+    moves = [make_move(tmp_path, f"{i}.txt", f"Documents/{i}.txt") for i in range(50)]
+    cancelled, saves = threading.Event(), []
+    save = OperationStore.save
+
+    def counted(self, root_fd, data):
+        if cancelled.is_set():
+            saves.append(1)
+        return save(self, root_fd, data)
+
+    monkeypatch.setattr(OperationStore, "save", counted)
+    result = FileSorter(tmp_path).execute_moves(
+        moves, progress_callback=lambda *_: cancelled.set(), cancel_event=cancelled)
+    assert result["status"] == "cancelled"
+    assert result["successful_moves"] == 1
+    assert sum(move["status"] == "cancelled" for move in result["moves"]) == 49
+    assert len(saves) == 1
+    assert FileSorter(tmp_path).list_batches()[0]["status"] == "cancelled"
